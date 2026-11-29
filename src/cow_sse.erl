@@ -173,21 +173,30 @@ next_line(Data) ->
 			more
 	end.
 
-scan(<<A, B, C, D, Rest/bits>>, Pos)
-		when A =/= $\r andalso A =/= $\n
-		andalso B =/= $\r andalso B =/= $\n
-		andalso C =/= $\r andalso C =/= $\n
-		andalso D =/= $\r andalso D =/= $\n ->
-	scan(Rest, Pos + 4);
-scan(<<$\r, $\n, _/bits>>, Pos) ->
+%% Skip seven bytes when none of them is CR or LF.
+%% Seven is the widest load that stays a small integer.
+-define(SCAN_LO, 16#01010101010101).
+-define(SCAN_HI, 16#80808080808080).
+-define(SCAN_LF, 16#0A0A0A0A0A0A0A).
+-define(SCAN_CR, 16#0D0D0D0D0D0D0D).
+
+scan(<<W:56, Rest/bits>>, Pos)
+		when (((((W bxor ?SCAN_LF) - ?SCAN_LO) band bnot (W bxor ?SCAN_LF))
+			bor (((W bxor ?SCAN_CR) - ?SCAN_LO) band bnot (W bxor ?SCAN_CR)))
+			band ?SCAN_HI) =:= 0 ->
+	scan(Rest, Pos + 7);
+scan(Bin, Pos) ->
+	scan_byte(Bin, Pos).
+
+scan_byte(<<$\r, $\n, _/bits>>, Pos) ->
 	{cr_lf, Pos};
-scan(<<$\r, _/bits>>, Pos) ->
+scan_byte(<<$\r, _/bits>>, Pos) ->
 	{cr, Pos};
-scan(<<$\n, _/bits>>, Pos) ->
+scan_byte(<<$\n, _/bits>>, Pos) ->
 	{lf, Pos};
-scan(<<_, Rest/bits>>, Pos) ->
-	scan(Rest, Pos + 1);
-scan(<<>>, _) ->
+scan_byte(<<_, Rest/bits>>, Pos) ->
+	scan_byte(Rest, Pos + 1);
+scan_byte(<<>>, _) ->
 	nomatch.
 
 event_size_exceeded(Size, #state{event_size=Acc, max_event_size=Max}) ->

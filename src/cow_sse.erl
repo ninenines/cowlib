@@ -213,7 +213,7 @@ process_field(<<"event">>, Value, State) ->
 process_field(<<"data">>, Value, State=#state{data=Data}) ->
 	{ok, State#state{data=[<<$\n>>, Value|Data]}};
 process_field(<<"id">>, Value, State) ->
-	{ok, State#state{last_event_id=Value, last_event_id_set=true}};
+	{ok, State#state{last_event_id=binary:copy(Value), last_event_id_set=true}};
 process_field(<<"retry">>, Value = <<C, _/bits>>, State) when ?IS_DIGIT(C) ->
 	try
 		{ok, State#state{retry=binary_to_integer(Value)}}

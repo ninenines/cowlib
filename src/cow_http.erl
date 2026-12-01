@@ -304,10 +304,15 @@ trailers_have_pseudo_headers([_|Tail]) ->
 %% Rejecting invalid regular headers might be a bit too strong for clients.
 regular_headers(Headers, Type, ReqMethod, IsFin, PseudoHeaders) ->
 	case regular_headers(Headers, Type) of
-		ok when Type =:= request ->
-			request_expected_size(Headers, IsFin, PseudoHeaders);
-		ok when Type =:= push_promise ->
-			return_push_promise(Headers, PseudoHeaders);
+		ok when Type =:= request; Type =:= push_promise ->
+			case check_host_authority(Headers, PseudoHeaders) of
+				ok when Type =:= request ->
+					request_expected_size(Headers, IsFin, PseudoHeaders);
+				ok when Type =:= push_promise ->
+					return_push_promise(Headers, PseudoHeaders);
+				Error = {error, _} ->
+					Error
+			end;
 		ok when Type =:= response ->
 			response_expected_size(Headers, ReqMethod, IsFin, PseudoHeaders);
 		ok when Type =:= trailers ->
@@ -350,12 +355,36 @@ regular_headers([{Name, Value}|Tail], Type) ->
 regular_headers([], _) ->
 	ok.
 
+%% Host must match :authority. Without :authority there must
+%% be one host. (RFC9113 8.3.1, RFC9114 4.3.1, RFC9110 5.3)
+check_host_authority(Headers, #{authority := Authority}) ->
+	case [Value || {<<"host">>, Value} <- Headers] of
+		[] ->
+			ok;
+		[Authority] ->
+			ok;
+		[_] ->
+			{error, host_authority_mismatch};
+		_ ->
+			{error, multiple_host_headers}
+	end;
+check_host_authority(Headers, _) ->
+	case [Value || {<<"host">>, Value} <- Headers] of
+		[_] ->
+			ok;
+		[] ->
+			{error, missing_host_header};
+		_ ->
+			{error, multiple_host_headers}
+	end.
+
 -ifdef(TEST).
 process_headers_name_test() ->
 	Name = <<"!#$%&'*+-.^_`|~09az">>,
 	{headers, [{Name, <<"v">>}], #{method := <<"GET">>}, 0} = process_headers([
 		{<<":method">>, <<"GET">>},
 		{<<":scheme">>, <<"http">>},
+		{<<":authority">>, <<"localhost">>},
 		{<<":path">>, <<"/">>},
 		{Name, <<"v">>}
 	], request, undefined, fin, #{}),
@@ -401,6 +430,7 @@ process_headers_value_test_() ->
 			= process_headers([
 				{<<":method">>, <<"GET">>},
 				{<<":scheme">>, <<"http">>},
+				{<<":authority">>, <<"localhost">>},
 				{<<":path">>, <<"/">>},
 				{<<"accept">>, Value}
 			], request, undefined, fin, #{})
@@ -462,6 +492,79 @@ process_headers_authority_test() ->
 		{<<":path">>, <<"/">>}
 	], request, undefined, fin, #{}),
 	ok.
+
+process_headers_host_authority_test() ->
+	Headers = [{<<"host">>, <<"example.com">>}],
+	{headers, Headers, #{authority := <<"example.com">>}, 0} = process_headers([
+		{<<":method">>, <<"GET">>},
+		{<<":scheme">>, <<"https">>},
+		{<<":authority">>, <<"example.com">>},
+		{<<":path">>, <<"/">>}
+		|Headers
+	], request, undefined, fin, #{}),
+	{headers, Headers, #{path := <<"/">>}, 0} = process_headers([
+		{<<":method">>, <<"GET">>},
+		{<<":scheme">>, <<"https">>},
+		{<<":path">>, <<"/">>}
+		|Headers
+	], request, undefined, fin, #{}),
+	{headers, [{<<"host">>, <<>>}], #{authority := <<>>}, 0} = process_headers([
+		{<<":method">>, <<"GET">>},
+		{<<":scheme">>, <<"https">>},
+		{<<":authority">>, <<>>},
+		{<<":path">>, <<"/">>},
+		{<<"host">>, <<>>}
+	], request, undefined, fin, #{}),
+	{push_promise, Headers, #{authority := <<"example.com">>}} = process_headers([
+		{<<":method">>, <<"GET">>},
+		{<<":scheme">>, <<"https">>},
+		{<<":authority">>, <<"example.com">>},
+		{<<":path">>, <<"/">>}
+		|Headers
+	], push_promise, undefined, fin, #{}),
+	{headers, [{<<"host">>, <<"other.example">>}], #{status := 200}, 0} = process_headers([
+		{<<":status">>, <<"200">>},
+		{<<"host">>, <<"other.example">>}
+	], response, <<"GET">>, fin, #{}),
+	ok.
+
+process_headers_host_authority_error_test_() ->
+	Request = [
+		{<<":method">>, <<"GET">>},
+		{<<":scheme">>, <<"https">>},
+		{<<":path">>, <<"/">>}
+	],
+	Tests = [
+		{mismatch, request,
+			[{<<":authority">>, <<"example.com">>}|Request]
+				++ [{<<"host">>, <<"other.example">>}],
+			host_authority_mismatch},
+		{case_difference, request,
+			[{<<":authority">>, <<"example.com">>}|Request]
+				++ [{<<"host">>, <<"Example.com">>}],
+			host_authority_mismatch},
+		{explicit_port, request,
+			[{<<":authority">>, <<"example.com:443">>}|Request]
+				++ [{<<"host">>, <<"example.com">>}],
+			host_authority_mismatch},
+		{two_hosts, request,
+			[{<<":authority">>, <<"example.com">>}|Request] ++ [
+				{<<"host">>, <<"example.com">>},
+				{<<"host">>, <<"example.com">>}
+			], multiple_host_headers},
+		{two_hosts_no_authority, request, Request ++ [
+			{<<"host">>, <<"example.com">>},
+			{<<"host">>, <<"other.example">>}
+		], multiple_host_headers},
+		{missing, request, Request, missing_host_header},
+		{push_mismatch, push_promise,
+			[{<<":authority">>, <<"example.com">>}|Request]
+				++ [{<<"host">>, <<"other.example">>}],
+			host_authority_mismatch}
+	],
+	[{atom_to_list(Name), fun() ->
+		{error, Reason} = process_headers(Headers, Type, undefined, fin, #{})
+	end} || {Name, Type, Headers, Reason} <- Tests].
 
 process_headers_authority_error_test_() ->
 	Authorities = [
@@ -644,8 +747,9 @@ process_headers_path_test_() ->
 		]}
 	],
 	[{iolist_to_binary(io_lib:format("~0p ~0p", [Path, Headers])), fun() ->
-		{headers, [], #{path := Path}, _} = process_headers(Headers,
-			request, undefined, fin, #{})
+		{headers, [], #{path := Path}, _}
+			= process_headers([{<<":authority">>, <<"localhost">>}|Headers],
+				request, undefined, fin, #{})
 	end} || {Path, Headers} <- Reqs].
 
 process_headers_path_error_test_() ->

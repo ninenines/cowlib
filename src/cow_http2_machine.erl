@@ -775,6 +775,7 @@ header_list_size_indexed_test() ->
 	Headers = [
 		{<<":method">>, <<"GET">>},
 		{<<":scheme">>, <<"http">>},
+		{<<":authority">>, <<"localhost">>},
 		{<<":path">>, <<"/">>}
 	],
 	{Block8, Enc1} = cow_hpack:encode(
@@ -810,6 +811,7 @@ header_list_size_before_and_after_ack_test() ->
 	Headers = [
 		{<<":method">>, <<"GET">>},
 		{<<":scheme">>, <<"http">>},
+		{<<":authority">>, <<"localhost">>},
 		{<<":path">>, <<"/">>}
 	],
 	{Block0, _} = cow_hpack:encode(
@@ -832,6 +834,7 @@ header_list_size_zero_test() ->
 	{Block0, _} = cow_hpack:encode([
 		{<<":method">>, <<"GET">>},
 		{<<":scheme">>, <<"http">>},
+		{<<":authority">>, <<"localhost">>},
 		{<<":path">>, <<"/">>}
 	]),
 	Block = iolist_to_binary(Block0),
@@ -890,6 +893,7 @@ header_list_size_push_promise_test() ->
 	Headers = [
 		{<<":method">>, <<"GET">>},
 		{<<":scheme">>, <<"http">>},
+		{<<":authority">>, <<"localhost">>},
 		{<<":path">>, <<"/">>}
 	],
 	{Over0, _} = cow_hpack:encode(
@@ -923,6 +927,7 @@ header_list_size_continuation_test() ->
 	Headers = [
 		{<<":method">>, <<"GET">>},
 		{<<":scheme">>, <<"http">>},
+		{<<":authority">>, <<"localhost">>},
 		{<<":path">>, <<"/">>}
 	],
 	{Block0, _} = cow_hpack:encode(
@@ -948,6 +953,7 @@ header_list_size_linger_test() ->
 	Headers = [
 		{<<":method">>, <<"GET">>},
 		{<<":scheme">>, <<"http">>},
+		{<<":authority">>, <<"localhost">>},
 		{<<":path">>, <<"/">>}
 	],
 	{Block0, _} = cow_hpack:encode(
@@ -972,6 +978,7 @@ header_list_size_request_lingers_test() ->
 	Headers = [
 		{<<":method">>, <<"GET">>},
 		{<<":scheme">>, <<"http">>},
+		{<<":authority">>, <<"localhost">>},
 		{<<":path">>, <<"/">>}
 	],
 	{Block0, _} = cow_hpack:encode(
@@ -1073,6 +1080,12 @@ format_error(invalid_header_name) ->
 	'Header names must be lowercase token. (RFC9113 8.2.1, RFC9110 5.1)';
 format_error(invalid_header_value) ->
 	'Header values must only contain valid characters. (RFC7540 8.1.2)';
+format_error(host_authority_mismatch) ->
+	'The host header is different than the :authority pseudo-header. (RFC9113 8.3.1, RFC9114 4.3.1)';
+format_error(multiple_host_headers) ->
+	'A request must not contain more than one host header. (RFC9110 5.3)';
+format_error(missing_host_header) ->
+	'Requests translated from HTTP/1.1 must include a host header. (RFC7540 8.1.2.3, RFC7230 5.4)';
 format_error(Reason) ->
 	cow_http:format_semantic_error(Reason).
 
@@ -1082,6 +1095,7 @@ refused_request_lingers_test() ->
 	{Req0, _} = cow_hpack:encode([
 		{<<":method">>, <<"GET">>},
 		{<<":scheme">>, <<"http">>},
+		{<<":authority">>, <<"localhost">>},
 		{<<":path">>, <<"/">>}
 	]),
 	Req = iolist_to_binary(Req0),
@@ -1167,6 +1181,7 @@ reset_stream_window_test() ->
 	{Req0, _} = cow_hpack:encode([
 		{<<":method">>, <<"POST">>},
 		{<<":scheme">>, <<"http">>},
+		{<<":authority">>, <<"localhost">>},
 		{<<":path">>, <<"/">>}
 	]),
 	Req = iolist_to_binary(Req0),
@@ -1195,6 +1210,7 @@ reset_stream_window_bounds_test() ->
 	{Req0, _} = cow_hpack:encode([
 		{<<":method">>, <<"POST">>},
 		{<<":scheme">>, <<"http">>},
+		{<<":authority">>, <<"localhost">>},
 		{<<":path">>, <<"/">>}
 	]),
 	Req = iolist_to_binary(Req0),
@@ -1221,6 +1237,7 @@ goaway_discarded_data_window_test() ->
 	{Req0, _} = cow_hpack:encode([
 		{<<":method">>, <<"POST">>},
 		{<<":scheme">>, <<"http">>},
+		{<<":authority">>, <<"localhost">>},
 		{<<":path">>, <<"/">>}
 	]),
 	Req = iolist_to_binary(Req0),
@@ -1247,6 +1264,7 @@ data_padding_open_stream_window_test() ->
 	{Req0, _} = cow_hpack:encode([
 		{<<":method">>, <<"POST">>},
 		{<<":scheme">>, <<"http">>},
+		{<<":authority">>, <<"localhost">>},
 		{<<":path">>, <<"/">>}
 	]),
 	Req = iolist_to_binary(Req0),
@@ -1277,6 +1295,7 @@ data_padding_stream_window_bounds_test() ->
 	{Req0, _} = cow_hpack:encode([
 		{<<":method">>, <<"POST">>},
 		{<<":scheme">>, <<"http">>},
+		{<<":authority">>, <<"localhost">>},
 		{<<":path">>, <<"/">>}
 	]),
 	Req = iolist_to_binary(Req0),
@@ -1307,6 +1326,7 @@ data_padding_linger_window_test() ->
 	{Req0, _} = cow_hpack:encode([
 		{<<":method">>, <<"POST">>},
 		{<<":scheme">>, <<"http">>},
+		{<<":authority">>, <<"localhost">>},
 		{<<":path">>, <<"/">>}
 	]),
 	Req = iolist_to_binary(Req0),
@@ -1333,6 +1353,7 @@ data_padding_goaway_window_test() ->
 	{Req0, _} = cow_hpack:encode([
 		{<<":method">>, <<"POST">>},
 		{<<":scheme">>, <<"http">>},
+		{<<":authority">>, <<"localhost">>},
 		{<<":path">>, <<"/">>}
 	]),
 	Req = iolist_to_binary(Req0),
@@ -1665,6 +1686,7 @@ push_promise_open_parent_test() ->
 	{Block0, _} = cow_hpack:encode([
 		{<<":method">>, <<"GET">>},
 		{<<":scheme">>, <<"https">>},
+		{<<":authority">>, <<"localhost">>},
 		{<<":path">>, <<"/">>}
 	]),
 	Block = iolist_to_binary(Block0),
@@ -1691,6 +1713,7 @@ push_promise_continuation_parent_test() ->
 	{Block0, _} = cow_hpack:encode([
 		{<<":method">>, <<"GET">>},
 		{<<":scheme">>, <<"https">>},
+		{<<":authority">>, <<"localhost">>},
 		{<<":path">>, <<"/">>}
 	]),
 	Block = iolist_to_binary(Block0),
@@ -1735,6 +1758,7 @@ push_promise_odd_promised_id_test() ->
 	{Block0, _} = cow_hpack:encode([
 		{<<":method">>, <<"GET">>},
 		{<<":scheme">>, <<"https">>},
+		{<<":authority">>, <<"localhost">>},
 		{<<":path">>, <<"/">>}
 	]),
 	Block = iolist_to_binary(Block0),

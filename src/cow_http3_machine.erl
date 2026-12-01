@@ -581,6 +581,12 @@ format_error(invalid_header_name) ->
 	'Header names must be lowercase token. (RFC9114 4.1.2, RFC9114 4.2)';
 format_error(invalid_header_value) ->
 	'Header values must only contain valid characters. (RFC9114 4.1.2, RFC9114 4.2)';
+format_error(host_authority_mismatch) ->
+	'The host header is different than the :authority pseudo-header. (RFC9114 4.3.1)';
+format_error(multiple_host_headers) ->
+	'A request must not contain more than one host header. (RFC9110 5.3)';
+format_error(missing_host_header) ->
+	'A request must contain an :authority pseudo-header or a host header. (RFC9114 4.3.1)';
 format_error(Reason) ->
 	cow_http:format_semantic_error(Reason).
 

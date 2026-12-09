@@ -174,10 +174,9 @@ parse_headers(Stream, Boundary) ->
 skip_preamble(Stream, Boundary) ->
 	case binary:match(Stream, <<"\r\n--", Boundary/bits >>) of
 		%% No boundary, need more data.
+		%% Keep a possible partial \r\n--Boundary.
 		nomatch ->
-			%% We can safely skip the size of the stream
-			%% minus the last 3 bytes which may be a partial boundary.
-			SkipSize = byte_size(Stream) - 3,
+			SkipSize = byte_size(Stream) - byte_size(Boundary) - 3,
 			case SkipSize > 0 of
 				false ->
 					more;
@@ -528,6 +527,17 @@ parse_hd_value_error_test_() ->
 			error:invalid_header_value -> ok
 		end
 	end} || V <- Tests].
+
+%% A partial \r\n--Boundary must survive the bytes we drop.
+%% Otherwise the next read never sees the delimiter.
+skip_preamble_tail_test() ->
+	Boundary = <<"deadbeef">>,
+	more = parse_headers(<<"\r\n--">>, Boundary),
+	{more, Tail} = parse_headers(<<"preamble\r\n--dead">>, Boundary),
+	<<"ble\r\n--dead">> = Tail,
+	{ok, [{<<"n">>, <<"v">>}], <<"--deadbeef--">>} = parse_headers(
+		<<Tail/binary, "beef\r\nn: v\r\n\r\n--deadbeef--">>, Boundary),
+	ok.
 
 parse_headers_reject_nul_test_() ->
 	Boundary = <<"deadbeef">>,

@@ -205,9 +205,10 @@ skip_preamble(Stream, Boundary, Max) ->
 					{done, Stream3};
 				_ ->
 					case match_hd_block(Stream2, Max) of
-						%% We don't have the full headers.
+						%% Headers are unfinished. Put the boundary back
+						%% so the next call continues this block.
 						more ->
-							{more, Stream2};
+							{more, <<"--", Boundary/bits, Stream2/bits>>};
 						ok ->
 							before_parse_headers(Stream2)
 					end
@@ -570,6 +571,25 @@ skip_preamble_tail_test() ->
 	{ok, [{<<"n">>, <<"v">>}], <<"--deadbeef--">>} = parse_headers(
 		<<Tail/binary, "beef\r\nn: v\r\n\r\n--deadbeef--">>, Boundary),
 	ok.
+
+%% The boundary is already in the buffer. Dropping it makes the next
+%% read look for another delimiter and skip this header block.
+skip_preamble_header_split_test() ->
+	Boundary = <<"deadbeef">>,
+	{more, Tail} = parse_headers(<<"preamble\r\n--deadbeef\r\nn: hel">>, Boundary),
+	<<"--deadbeef\r\nn: hel">> = Tail,
+	{ok, [{<<"n">>, <<"hello">>}], <<"BODY\r\n--deadbeef--">>} = parse_headers(
+		<<Tail/binary, "lo\r\n\r\nBODY\r\n--deadbeef--">>, Boundary),
+	%% 2047 bytes can still continue. The next read reaches the limit.
+	{more, OverTail} = parse_headers(<<"preamble\r\n--deadbeef",
+		(binary:copy(<<"z">>, 2047))/binary>>, Boundary),
+	ok = try parse_headers(<<OverTail/binary, (binary:copy(<<"z">>, 100))/binary,
+			"\r\n\r\nBODY\r\n--deadbeef\r\nok: v\r\n\r\nX\r\n--deadbeef--">>,
+			Boundary) of
+		_ -> error(unexpected_success)
+	catch
+		error:limit_reached -> ok
+	end.
 
 %% The bytes after the boundary, up to and including \r\n\r\n.
 %% \r\nn:  is 5 bytes and \r\n\r\n is 4, so 2039 value bytes is 2048.

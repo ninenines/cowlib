@@ -16,6 +16,7 @@
 
 %% Parsing.
 -export([parse_headers/2]).
+-export([parse_headers/3]).
 -export([parse_body/2]).
 
 %% Building.
@@ -32,6 +33,11 @@
 
 -type headers() :: [{iodata(), iodata()}].
 -export_type([headers/0]).
+
+-type parse_opts() :: #{
+	max_header_list_size => non_neg_integer()
+}.
+-export_type([parse_opts/0]).
 
 -include("cow_inline.hrl").
 -include("cow_parse.hrl").
@@ -130,29 +136,35 @@
 %%
 %% This function skips any preamble before the boundary.
 %% The preamble may be retrieved using parse_body/2.
-%%
-%% This function will accept input of any size, it is
-%% up to the caller to limit it if needed.
 
 -spec parse_headers(binary(), binary())
 	-> more | {more, binary()}
 	| {ok, headers(), binary()}
 	| {done, binary()}.
+parse_headers(Stream, Boundary) ->
+	parse_headers(Stream, Boundary, #{}).
+
+-spec parse_headers(binary(), binary(), parse_opts())
+	-> more | {more, binary()}
+	| {ok, headers(), binary()}
+	| {done, binary()}.
+parse_headers(Stream, Boundary, Opts) ->
+	parse_headers1(Stream, Boundary,
+		maps:get(max_header_list_size, Opts, 2048)).
+
 %% If the stream starts with the boundary we can make a few assumptions
 %% and quickly figure out if we got the complete list of headers.
-parse_headers(<< "--", Stream/bits >>, Boundary) ->
+parse_headers1(<< "--", Stream/bits >>, Boundary, Max) ->
 	BoundarySize = byte_size(Boundary),
 	case Stream of
 		%% Last boundary. Return the epilogue.
 		<< Boundary:BoundarySize/binary, "--", Stream2/bits >> ->
 			{done, Stream2};
 		<< Boundary:BoundarySize/binary, Stream2/bits >> ->
-			%% We have all the headers only if there is a \r\n\r\n
-			%% somewhere in the data after the boundary.
-			case binary:match(Stream2, <<"\r\n\r\n">>) of
-				nomatch ->
+			case match_hd_block(Stream2, Max) of
+				more ->
 					more;
-				_ ->
+				ok ->
 					before_parse_headers(Stream2)
 			end;
 		%% If there isn't enough to represent Boundary \r\n\r\n
@@ -162,16 +174,16 @@ parse_headers(<< "--", Stream/bits >>, Boundary) ->
 		%% Otherwise we have preamble data to skip.
 		%% We still got rid of the first two misleading bytes.
 		_ ->
-			skip_preamble(Stream, Boundary)
+			skip_preamble(Stream, Boundary, Max)
 	end;
 %% Otherwise we have preamble data to skip.
-parse_headers(Stream, Boundary) ->
-	skip_preamble(Stream, Boundary).
+parse_headers1(Stream, Boundary, Max) ->
+	skip_preamble(Stream, Boundary, Max).
 
 %% We need to find the boundary and a \r\n\r\n after that.
 %% Since the boundary isn't at the start, it must be right
 %% after a \r\n too.
-skip_preamble(Stream, Boundary) ->
+skip_preamble(Stream, Boundary, Max) ->
 	case binary:match(Stream, <<"\r\n--", Boundary/bits >>) of
 		%% No boundary, need more data.
 		%% Keep a possible partial \r\n--Boundary.
@@ -192,14 +204,33 @@ skip_preamble(Stream, Boundary) ->
 				<< "--", Stream3/bits >> ->
 					{done, Stream3};
 				_ ->
-					case binary:match(Stream, <<"\r\n\r\n">>) of
+					case match_hd_block(Stream2, Max) of
 						%% We don't have the full headers.
-						nomatch ->
+						more ->
 							{more, Stream2};
-						_ ->
+						ok ->
 							before_parse_headers(Stream2)
 					end
 			end
+	end.
+
+%% Only the first Max bytes after the boundary are examined.
+%% Once that many bytes are buffered and \r\n\r\n is absent, the block
+%% is over the limit. A later byte cannot put the terminator inside.
+match_hd_block(Stream, Max) when is_integer(Max), Max >= 0, byte_size(Stream) >= Max ->
+	<<Window:Max/binary, _/bits>> = Stream,
+	case binary:match(Window, <<"\r\n\r\n">>) of
+		nomatch ->
+			error(limit_reached);
+		_ ->
+			ok
+	end;
+match_hd_block(Stream, Max) when is_integer(Max), Max >= 0 ->
+	case binary:match(Stream, <<"\r\n\r\n">>) of
+		nomatch ->
+			more;
+		_ ->
+			ok
 	end.
 
 before_parse_headers(<< "\r\n\r\n", Stream/bits >>) ->
@@ -504,7 +535,8 @@ leading_fold_reductions(N) ->
 	Bin = <<"--deadbeef\r\nn:", Fold/binary, "v\r\n\r\n--deadbeef--">>,
 	{reductions, R0} = erlang:process_info(self(), reductions),
 	{ok, [{<<"n">>, <<"v">>}], <<"--deadbeef--">>}
-		= parse_headers(Bin, <<"deadbeef">>),
+		= parse_headers(Bin, <<"deadbeef">>,
+			#{max_header_list_size => 1000000}),
 	{reductions, R1} = erlang:process_info(self(), reductions),
 	R1 - R0.
 
@@ -538,6 +570,76 @@ skip_preamble_tail_test() ->
 	{ok, [{<<"n">>, <<"v">>}], <<"--deadbeef--">>} = parse_headers(
 		<<Tail/binary, "beef\r\nn: v\r\n\r\n--deadbeef--">>, Boundary),
 	ok.
+
+%% The bytes after the boundary, up to and including \r\n\r\n.
+%% \r\nn:  is 5 bytes and \r\n\r\n is 4, so 2039 value bytes is 2048.
+parse_headers_list_size_test() ->
+	Boundary = <<"deadbeef">>,
+	FitValue = binary:copy(<<"a">>, 2039),
+	Fit = <<"--deadbeef\r\nn: ", FitValue/binary, "\r\n\r\n--deadbeef--">>,
+	{ok, [{<<"n">>, FitValue}], <<"--deadbeef--">>}
+		= parse_headers(Fit, Boundary),
+	%% 2040 value bytes is 2049 bytes. The window ends on \r\n\r.
+	StraddleValue = binary:copy(<<"a">>, 2040),
+	Straddle = <<"--deadbeef\r\nn: ", StraddleValue/binary, "\r\n\r\n--deadbeef--">>,
+	ok = try parse_headers(Straddle, Boundary) of
+		_ -> error(unexpected_success)
+	catch
+		error:limit_reached -> ok
+	end,
+	%% The same value followed by only \r\n\r is exactly 2048.
+	Edge = <<"--deadbeef\r\nn: ", StraddleValue/binary, "\r\n\r">>,
+	ok = try parse_headers(Edge, Boundary) of
+		_ -> error(unexpected_success)
+	catch
+		error:limit_reached -> ok
+	end,
+	Preamble = binary:copy(<<"z">>, 3000),
+	{ok, [{<<"n">>, <<"v">>}], <<>>} = parse_headers(
+		<<Preamble/binary, "\r\n--deadbeef\r\nn: v\r\n\r\n">>, Boundary),
+	Big = <<Preamble/binary, "\r\n--deadbeef\r\nn: ",
+		(binary:copy(<<"a">>, 3000))/binary, "\r\n\r\n">>,
+	ok = try parse_headers(Big, Boundary) of
+		_ -> error(unexpected_success)
+	catch
+		error:limit_reached -> ok
+	end,
+	more = parse_headers(<<"--deadbeef\r\nn: v">>, Boundary),
+	%% 2047 bytes have not filled the window.
+	more = parse_headers(
+		<<"--deadbeef", (binary:copy(<<"z">>, 2047))/binary>>, Boundary),
+	%% 2048 bytes and no \r\n\r\n. Later bytes cannot put one inside the window.
+	ok = try parse_headers(
+		<<"--deadbeef", (binary:copy(<<"z">>, 2048))/binary>>, Boundary) of
+		_ -> error(unexpected_success)
+	catch
+		error:limit_reached -> ok
+	end.
+
+parse_headers_list_size_opt_test() ->
+	Boundary = <<"deadbeef">>,
+	OverValue = binary:copy(<<"a">>, 2043),
+	Over = <<"--deadbeef\r\nn: ", OverValue/binary, "\r\n\r\n--deadbeef--">>,
+	{ok, [{<<"n">>, OverValue}], <<"--deadbeef--">>} = parse_headers(
+		Over, Boundary, #{max_header_list_size => 4096}),
+	Bigger = <<"--deadbeef\r\nn: ", (binary:copy(<<"a">>, 5000))/binary,
+		"\r\n\r\n--deadbeef--">>,
+	ok = try parse_headers(Bigger, Boundary, #{max_header_list_size => 4096}) of
+		_ -> error(unexpected_success)
+	catch
+		error:limit_reached -> ok
+	end,
+	%% A non-integer must not disable the limit. Atoms compare above integers.
+	ok = try parse_headers(Over, Boundary, #{max_header_list_size => infinity}) of
+		_ -> error(unexpected_success)
+	catch
+		error:function_clause -> ok
+	end,
+	ok = try parse_headers(Over, Boundary, #{max_header_list_size => -1}) of
+		_ -> error(unexpected_success)
+	catch
+		error:function_clause -> ok
+	end.
 
 parse_headers_reject_nul_test_() ->
 	Boundary = <<"deadbeef">>,

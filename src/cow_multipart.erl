@@ -218,21 +218,86 @@ skip_preamble(Stream, Boundary, Max) ->
 %% Only the first Max bytes after the boundary are examined.
 %% Once that many bytes are buffered and \r\n\r\n is absent, the block
 %% is over the limit. A later byte cannot put the terminator inside.
+%% The window is a sub-binary. The scan walks that sub-binary only.
 match_hd_block(Stream, Max) when is_integer(Max), Max >= 0, byte_size(Stream) >= Max ->
 	<<Window:Max/binary, _/bits>> = Stream,
-	case binary:match(Window, <<"\r\n\r\n">>) of
+	case match_crlfcrlf(Window, start) of
 		nomatch ->
 			error(limit_reached);
-		_ ->
-			ok
+		match ->
+			ok;
+		error ->
+			error(invalid_header_value)
 	end;
 match_hd_block(Stream, Max) when is_integer(Max), Max >= 0 ->
-	case binary:match(Stream, <<"\r\n\r\n">>) of
+	case match_crlfcrlf(Stream, start) of
 		nomatch ->
 			more;
-		_ ->
-			ok
+		match ->
+			ok;
+		error ->
+			error(invalid_header_value)
 	end.
+
+%% Find \r\n\r\n. Ordinary bytes advance 16 or 4. On a slow window a CR
+%% that has a following byte must be followed by LF, and an LF must be
+%% preceded by CR. Recursion keeps the match context of this binary.
+-define(NOT_CRLF(C), (C =/= $\n andalso C =/= $\r)).
+
+match_crlfcrlf(<<_:3/binary, D0, _:3/binary, D1, _:3/binary, D2, _:3/binary, D3,
+		Rest/bits>>, _)
+		when ?NOT_CRLF(D0), ?NOT_CRLF(D1), ?NOT_CRLF(D2), ?NOT_CRLF(D3) ->
+	match_crlfcrlf(Rest, middle);
+match_crlfcrlf(<<_, _, _, D, Rest/bits>>, _) when ?NOT_CRLF(D) ->
+	match_crlfcrlf(Rest, middle);
+match_crlfcrlf(<<$\r, $\n, $\r, $\n, _/bits>>, _) ->
+	match;
+match_crlfcrlf(<<A, B, C, D, E, _/bits>> = Bin, Where) when D =:= $\r; D =:= $\n ->
+	case (Where =:= start andalso A =:= $\n) orelse
+			(A =:= $\r andalso B =/= $\n) orelse
+			(B =:= $\r andalso C =/= $\n) orelse
+			(C =:= $\r andalso D =/= $\n) orelse
+			(D =:= $\r andalso E =/= $\n) orelse
+			(B =:= $\n andalso A =/= $\r) orelse
+			(C =:= $\n andalso B =/= $\r) orelse
+			(D =:= $\n andalso C =/= $\r) orelse
+			(E =:= $\n andalso D =/= $\r) of
+		true ->
+			error;
+		false when D =:= $\n ->
+			<<_:2/binary, Rest/bits>> = Bin,
+			match_crlfcrlf(Rest, middle);
+		false ->
+			<<_, Rest/bits>> = Bin,
+			match_crlfcrlf(Rest, middle)
+	end;
+match_crlfcrlf(<<A, B, C, D>> = Bin, Where) when D =:= $\r; D =:= $\n ->
+	case (Where =:= start andalso A =:= $\n) orelse
+			(A =:= $\r andalso B =/= $\n) orelse
+			(B =:= $\r andalso C =/= $\n) orelse
+			(C =:= $\r andalso D =/= $\n) orelse
+			(B =:= $\n andalso A =/= $\r) orelse
+			(C =:= $\n andalso B =/= $\r) orelse
+			(D =:= $\n andalso C =/= $\r) of
+		true ->
+			error;
+		false when D =:= $\n ->
+			<<_:2/binary, Rest/bits>> = Bin,
+			match_crlfcrlf(Rest, middle);
+		false ->
+			<<_, Rest/bits>> = Bin,
+			match_crlfcrlf(Rest, middle)
+	end;
+match_crlfcrlf(<<$\r, $\r, _/bits>>, _) ->
+	error;
+match_crlfcrlf(<<$\n, $\n, _/bits>>, _) ->
+	error;
+match_crlfcrlf(<<$\n>>, _) ->
+	nomatch;
+match_crlfcrlf(<<$\n, _/bits>>, start) ->
+	error;
+match_crlfcrlf(_, _) ->
+	nomatch.
 
 before_parse_headers(<< "\r\n\r\n", Stream/bits >>) ->
 	%% This indicates that there are no headers, so we can abort immediately.
@@ -660,6 +725,80 @@ parse_headers_list_size_opt_test() ->
 	catch
 		error:function_clause -> ok
 	end.
+
+parse_headers_broken_line_ending_test_() ->
+	Boundary = <<"deadbeef">>,
+	Tests = [
+		<<"\n">>,
+		<<"\r">>,
+		<<"\r\n">>,
+		<<"\r\n\r">>,
+		<<"\r\na">>
+	],
+	[{V, fun() ->
+		more = parse_headers(<<"--deadbeef", V/binary>>, Boundary)
+	end} || V <- Tests].
+
+%% A CR or LF that cannot extend into CRLF is invalid as soon as it
+%% is buffered.
+parse_headers_broken_line_ending_error_test_() ->
+	Boundary = <<"deadbeef">>,
+	Tests = [
+		<<"\r\r">>,
+		<<"\n\n">>,
+		<<"\nX">>,
+		<<"\r\r\r">>,
+		<<"\n\n\n">>,
+		binary:copy(<<"\r">>, 64),
+		binary:copy(<<"\n">>, 64),
+		binary:copy(<<"\r">>, 2048),
+		binary:copy(<<"\n">>, 2048),
+		binary:copy(<<"a\n">>, 64),
+		binary:copy(<<"\r\n\r">>, 64),
+		<<"\r\n\r\rName: v\r\n\r\n">>,
+		%% Bytes 3 and 4 are \n\n, so the scan stops before the blank line.
+		<<"xxx\n\nxxxx\r\n\r\n">>
+	],
+	[{V, fun() ->
+		ok = try parse_headers(<<"--deadbeef", V/binary>>, Boundary) of
+			_ -> error(unexpected_success)
+		catch
+			error:invalid_header_value -> ok
+		end
+	end} || V <- Tests].
+
+parse_headers_broken_line_ending_test() ->
+	Boundary = <<"deadbeef">>,
+	%% The same pair sits on bytes 5 and 6. The scan skips it and the
+	%% header name is rejected afterwards.
+	ok = try parse_headers(<<"--deadbeef\r\nxxx\n\nxxxx\r\n\r\n">>, Boundary) of
+		_ -> error(unexpected_success)
+	catch
+		error:invalid_header_name -> ok
+	end,
+	%% The broken pair sits past the first 32 bytes.
+	Over = <<"--deadbeef", (binary:copy(<<$a>>, 32))/binary, "\r\r">>,
+	ok = try parse_headers(Over, Boundary, #{max_header_list_size => 32}) of
+		_ -> error(unexpected_success)
+	catch
+		error:limit_reached -> ok
+	end.
+
+%% The body after the blank line stays a sub-binary of the input.
+%% Bytes past the window are not part of the search.
+parse_headers_sub_binary_test() ->
+	Boundary = <<"deadbeef">>,
+	Body = binary:copy(<<$b>>, 3000),
+	Tail = <<Body/binary, "\r\r\n\n">>,
+	Bin = <<"--deadbeef\r\nn: v\r\n\r\n", Tail/binary>>,
+	{ok, [{<<"n">>, <<"v">>}], Rest} = parse_headers(Bin, Boundary),
+	Tail = Rest,
+	true = byte_size(Bin) > 64,
+	true = binary:referenced_byte_size(Rest) =:= byte_size(Bin),
+	true = binary:referenced_byte_size(Rest) > byte_size(Rest),
+	{ok, [], <<$\n, Tail/binary>>} = parse_headers(
+		<<"--deadbeef\r\n\r\n\n", Tail/binary>>, Boundary),
+	ok.
 
 parse_headers_reject_nul_test_() ->
 	Boundary = <<"deadbeef">>,

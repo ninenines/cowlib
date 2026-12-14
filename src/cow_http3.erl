@@ -422,12 +422,22 @@ parse_unidi_stream_header(<<2:2, _:30, Rest/bits>>) ->
 parse_unidi_stream_header(<<3:2, _:62, Rest/bits>>) ->
 	{undefined, Rest}.
 
--spec parse_datagram(binary()) -> {stream_id(), binary()}.
+-spec parse_datagram(binary())
+	-> {stream_id(), binary()}
+	| more
+	| {connection_error, h3_datagram_error, atom()}.
 
 parse_datagram(Data) ->
-	{QuarterID, Rest} = parse_int(Data),
-	SessionID = QuarterID * 4,
-	{SessionID, Rest}.
+	case parse_int(Data) of
+		more ->
+			more;
+		%% RFC9297 2.1. The largest legal Quarter Stream ID is 2^60-1.
+		{QuarterID, _} when QuarterID > 16#fffffffffffffff ->
+			{connection_error, h3_datagram_error,
+				'Quarter Stream ID is larger than 2^60-1. (RFC9297 2.1)'};
+		{QuarterID, Rest} ->
+			{QuarterID * 4, Rest}
+	end.
 
 -spec code_to_error(non_neg_integer()) -> error().
 

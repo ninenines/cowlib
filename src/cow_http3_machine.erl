@@ -50,6 +50,7 @@
 %% Getters.
 -export([get_bidi_stream_local_state/2]).
 -export([get_bidi_stream_remote_state/2]).
+-export([get_bidi_stream_method/2]).
 
 -type opts() :: #{
 	enable_connect_protocol => boolean(),
@@ -930,6 +931,17 @@ get_bidi_stream_remote_state(StreamID, State) ->
 			{ok, IsFin};
 		%% Stream may never have been opened, or could have
 		%% already been closed.
+		undefined ->
+			{error, not_found}
+	end.
+
+-spec get_bidi_stream_method(cow_http3:stream_id(), http3_machine())
+	-> {ok, undefined | binary()} | {error, not_found}.
+
+get_bidi_stream_method(StreamID, State) ->
+	case stream_get(StreamID, State) of
+		#bidi_stream{method=Method} ->
+			{ok, Method};
 		undefined ->
 			{error, not_found}
 	end.

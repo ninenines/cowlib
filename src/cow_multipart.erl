@@ -1244,7 +1244,6 @@ form_data_test_() ->
 -endif.
 
 %% @doc Parse an RFC 2183 content-disposition value.
-%% @todo Decode RFC 8187/2231 extended parameters.
 
 -spec parse_content_disposition(binary())
 	-> {binary(), [{binary(), binary()}]}.

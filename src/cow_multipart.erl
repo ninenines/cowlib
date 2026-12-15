@@ -353,47 +353,71 @@ parse_hd_value(<< _, _/bits >>, _, _, _) ->
 
 -spec parse_body(binary(), binary())
 	-> {ok, binary()} | {ok, binary(), binary()}
-	| done | {done, binary()} | {done, binary(), binary()}.
+	| {done, binary(), binary()}.
 parse_body(Stream, Boundary) ->
 	BoundarySize = byte_size(Boundary),
 	case Stream of
-		<< "--", Boundary:BoundarySize/binary, _/bits >> ->
-			done;
+		<< "--", Boundary:BoundarySize/binary, Rest/bits >> ->
+			case Rest of
+				<< "--", _/bits >> ->
+					{done, <<>>, Stream};
+				<< $\r, $\n, _/bits >> ->
+					{done, <<>>, Stream};
+				<<>> ->
+					{ok, <<>>, Stream};
+				<< $\r >> ->
+					{ok, <<>>, Stream};
+				<< $- >> ->
+					{ok, <<>>, Stream};
+				_ ->
+					match_body(Stream, Boundary, BoundarySize)
+			end;
 		_ ->
-			case binary:match(Stream, << "\r\n--", Boundary/bits >>) of
-				%% No boundary, check for a possible partial at the end.
-				%% Return more or less of the body depending on the result.
+			match_body(Stream, Boundary, BoundarySize)
+	end.
+
+match_body(Stream, Boundary, BoundarySize) ->
+	case binary:match(Stream, << "\r\n--", Boundary/bits >>) of
+		%% No boundary, check for a possible partial at the end.
+		%% Return more or less of the body depending on the result.
+		nomatch ->
+			StreamSize = byte_size(Stream),
+			From = StreamSize - BoundarySize - 3,
+			MatchOpts = if
+				%% Binary too small to contain boundary, check it fully.
+				From < 0 -> [];
+				%% Optimize, only check the end of the binary.
+				true -> [{scope, {From, StreamSize - From}}]
+			end,
+			case binary:match(Stream, <<"\r">>, MatchOpts) of
 				nomatch ->
-					StreamSize = byte_size(Stream),
-					From = StreamSize - BoundarySize - 3,
-					MatchOpts = if
-						%% Binary too small to contain boundary, check it fully.
-						From < 0 -> [];
-						%% Optimize, only check the end of the binary.
-						true -> [{scope, {From, StreamSize - From}}]
-					end,
-					case binary:match(Stream, <<"\r">>, MatchOpts) of
-						nomatch ->
-							{ok, Stream};
-						{Pos, _} ->
-							case Stream of
-								<< Body:Pos/binary >> ->
-									{ok, Body};
-								<< Body:Pos/binary, Rest/bits >> ->
-									{ok, Body, Rest}
-							end
-					end;
-				%% Boundary found, this is the last chunk of the body.
+					hold_tail(Stream, BoundarySize);
 				{Pos, _} ->
 					case Stream of
-						<< Body:Pos/binary, "\r\n" >> ->
-							{done, Body};
-						<< Body:Pos/binary, "\r\n", Rest/bits >> ->
-							{done, Body, Rest};
+						<< Body:Pos/binary >> ->
+							{ok, Body};
 						<< Body:Pos/binary, Rest/bits >> ->
-							{done, Body, Rest}
+							{ok, Body, Rest}
 					end
-			end
+			end;
+		%% Boundary found, this is the last chunk of the body.
+		{Pos, _} ->
+			<< Body:Pos/binary, "\r\n", Rest/bits >> = Stream,
+			{done, Body, Rest}
+	end.
+
+%% "--" + Boundary and the byte before it.
+hold_tail(<<>>, _) ->
+	{ok, <<>>};
+hold_tail(Stream, BoundarySize) ->
+	Hold = min(byte_size(Stream), BoundarySize + 3),
+	HeadLen = byte_size(Stream) - Hold,
+	case HeadLen of
+		0 ->
+			{ok, <<>>, Stream};
+		_ ->
+			<<Head:HeadLen/binary, Tail/bits>> = Stream,
+			{ok, Head, Tail}
 	end.
 
 -ifdef(TEST).
@@ -406,11 +430,11 @@ parse_test() ->
 		"Ym9keSBvZiB0aGUgbWVzc2FnZS48L3A+CiAgPC9ib2R5Pgo8L2h0bWw+Cg==">>,
 	{ok, H1, Rest} = parse_headers(?TEST1_MIME, ?TEST1_BOUNDARY),
 	{done, Body1, Rest2} = parse_body(Rest, ?TEST1_BOUNDARY),
-	done = parse_body(Rest2, ?TEST1_BOUNDARY),
+	{done, <<>>, Rest2} = parse_body(Rest2, ?TEST1_BOUNDARY),
 	{ok, H2Unsorted, Rest3} = parse_headers(Rest2, ?TEST1_BOUNDARY),
 	H2 = lists:sort(H2Unsorted),
 	{done, Body2, Rest4} = parse_body(Rest3, ?TEST1_BOUNDARY),
-	done = parse_body(Rest4, ?TEST1_BOUNDARY),
+	{done, <<>>, Rest4} = parse_body(Rest4, ?TEST1_BOUNDARY),
 	{done, <<>>} = parse_headers(Rest4, ?TEST1_BOUNDARY),
 	ok.
 
@@ -428,7 +452,7 @@ parse_interleaved_test() ->
 	InBody2 = <<"...contents of file2.gif...">>,
 	{ok, H1, Rest} = parse_headers(?TEST2_MIME, ?TEST2_BOUNDARY),
 	{done, Body1, Rest2} = parse_body(Rest, ?TEST2_BOUNDARY),
-	done = parse_body(Rest2, ?TEST2_BOUNDARY),
+	{done, <<>>, Rest2} = parse_body(Rest2, ?TEST2_BOUNDARY),
 	{ok, H2Unsorted, Rest3} = parse_headers(Rest2, ?TEST2_BOUNDARY),
 	H2 = lists:sort(H2Unsorted),
 	{_, ContentType} = lists:keyfind(<<"content-type">>, 1, H2),
@@ -437,11 +461,11 @@ parse_interleaved_test() ->
 	{ok, InH1Unsorted, InRest} = parse_headers(Rest3, InBoundary),
 	InH1 = lists:sort(InH1Unsorted),
 	{done, InBody1, InRest2} = parse_body(InRest, InBoundary),
-	done = parse_body(InRest2, InBoundary),
+	{done, <<>>, InRest2} = parse_body(InRest2, InBoundary),
 	{ok, InH2Unsorted, InRest3} = parse_headers(InRest2, InBoundary),
 	InH2 = lists:sort(InH2Unsorted),
 	{done, InBody2, InRest4} = parse_body(InRest3, InBoundary),
-	done = parse_body(InRest4, InBoundary),
+	{done, <<>>, InRest4} = parse_body(InRest4, InBoundary),
 	{done, Rest4} = parse_headers(InRest4, InBoundary),
 	{done, <<>>} = parse_headers(Rest4, ?TEST2_BOUNDARY),
 	ok.
@@ -452,7 +476,7 @@ parse_epilogue_test() ->
 	Epilogue = <<"\r\nThis is the epilogue. Here it includes leading CRLF">>,
 	{ok, H1, Rest} = parse_headers(?TEST3_MIME, ?TEST3_BOUNDARY),
 	{done, Body1, Rest2} = parse_body(Rest, ?TEST3_BOUNDARY),
-	done = parse_body(Rest2, ?TEST3_BOUNDARY),
+	{done, <<>>, Rest2} = parse_body(Rest2, ?TEST3_BOUNDARY),
 	{done, Epilogue} = parse_headers(Rest2, ?TEST3_BOUNDARY),
 	ok.
 
@@ -462,7 +486,7 @@ parse_epilogue_crlf_test() ->
 	Epilogue = <<"\r\n">>,
 	{ok, H1, Rest} = parse_headers(?TEST4_MIME, ?TEST4_BOUNDARY),
 	{done, Body1, Rest2} = parse_body(Rest, ?TEST4_BOUNDARY),
-	done = parse_body(Rest2, ?TEST4_BOUNDARY),
+	{done, <<>>, Rest2} = parse_body(Rest2, ?TEST4_BOUNDARY),
 	{done, Epilogue} = parse_headers(Rest2, ?TEST4_BOUNDARY),
 	ok.
 
@@ -502,6 +526,42 @@ parse_partial_test() ->
 		= parse_body(<<"boundary\r\n-">>, <<"boundary">>),
 	{ok, <<"boundary">>, <<"\r\n--">>}
 		= parse_body(<<"boundary\r\n--">>, <<"boundary">>),
+	ok.
+
+parse_body_tail_test() ->
+	B = <<"deadbeef">>,
+	%% No CR. The held tail is prepended to the next chunk.
+	{ok, <<>>, Hello} = parse_body(<<"hello">>, B),
+	{done, <<"hello--deadbeef">>, <<"--deadbeef--">>}
+		= parse_body(<<Hello/binary, "--deadbeef\r\n--deadbeef--">>, B),
+	%% A partial dash is held with the bytes before it.
+	{ok, <<>>, HelloDash} = parse_body(<<"hello-">>, B),
+	{done, <<"hello--deadbeefMORE">>, <<"--deadbeef--">>}
+		= parse_body(<<HelloDash/binary, "-deadbeefMORE\r\n--deadbeef--">>, B),
+	%% A full token at the end of a longer chunk keeps one byte before it.
+	{ok, <<"xxx">>, Tail} = parse_body(<<"xxxx--deadbeef">>, B),
+	{done, <<"x--deadbeef">>, <<"--deadbeef--">>}
+		= parse_body(<<Tail/binary, "\r\n--deadbeef--">>, B),
+	%% The hold is byte_size(Boundary) + 3.
+	Win = byte_size(B) + 3,
+	Exact = binary:copy(<<"a">>, Win),
+	Over = binary:copy(<<"a">>, Win + 1),
+	{ok, <<>>, Exact} = parse_body(Exact, B),
+	{ok, <<"a">>, Exact} = parse_body(Over, B),
+	%% A boundary line at the start ends the part. The following
+	%% bytes stay in the buffer for parse_headers.
+	{done, <<>>, <<"--deadbeef\r\n">>}
+		= parse_body(<<"--deadbeef\r\n">>, B),
+	{done, <<>>, <<"--deadbeef--">>}
+		= parse_body(<<"--deadbeef--">>, B),
+	%% The same token followed by more text is body.
+	{done, <<"--deadbeefMORE">>, <<"--deadbeef--">>}
+		= parse_body(<<"--deadbeefMORE\r\n--deadbeef--">>, B),
+	%% The boundary line is not finished.
+	{ok, <<>>, <<"--deadbeef">>} = parse_body(<<"--deadbeef">>, B),
+	{ok, <<>>, <<"--deadbeef\r">>} = parse_body(<<"--deadbeef\r">>, B),
+	{ok, <<>>, <<"--deadbeef-">>} = parse_body(<<"--deadbeef-">>, B),
+	{ok, <<>>} = parse_body(<<>>, B),
 	ok.
 
 parse_hd_name_test_() ->

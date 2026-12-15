@@ -370,24 +370,25 @@ parse_body(Stream, Boundary) ->
 				<< $- >> ->
 					{ok, <<>>, Stream};
 				_ ->
-					match_body(Stream, Boundary, BoundarySize)
+					match_body(Stream, Boundary, BoundarySize, 0)
 			end;
 		_ ->
-			match_body(Stream, Boundary, BoundarySize)
+			match_body(Stream, Boundary, BoundarySize, 0)
 	end.
 
-match_body(Stream, Boundary, BoundarySize) ->
-	case binary:match(Stream, << "\r\n--", Boundary/bits >>) of
+match_body(Stream, Boundary, BoundarySize, Start) ->
+	Size = byte_size(Stream),
+	case binary:match(Stream, << "\r\n--", Boundary/bits >>,
+			[{scope, {Start, Size - Start}}]) of
 		%% No boundary, check for a possible partial at the end.
 		%% Return more or less of the body depending on the result.
 		nomatch ->
-			StreamSize = byte_size(Stream),
-			From = StreamSize - BoundarySize - 3,
+			From = Size - BoundarySize - 3,
 			MatchOpts = if
 				%% Binary too small to contain boundary, check it fully.
 				From < 0 -> [];
 				%% Optimize, only check the end of the binary.
-				true -> [{scope, {From, StreamSize - From}}]
+				true -> [{scope, {From, Size - From}}]
 			end,
 			case binary:match(Stream, <<"\r">>, MatchOpts) of
 				nomatch ->
@@ -400,10 +401,25 @@ match_body(Stream, Boundary, BoundarySize) ->
 							{ok, Body, Rest}
 					end
 			end;
-		%% Boundary found, this is the last chunk of the body.
 		{Pos, _} ->
-			<< Body:Pos/binary, "\r\n", Rest/bits >> = Stream,
-			{done, Body, Rest}
+			<< Body:Pos/binary, Tail/bits >> = Stream,
+			<< "\r\n--", Boundary:BoundarySize/binary, After/bits >> = Tail,
+			case After of
+				<< "--", _/bits >> ->
+					<< "\r\n", Rest/bits >> = Tail,
+					{done, Body, Rest};
+				<< $\r, $\n, _/bits >> ->
+					<< "\r\n", Rest/bits >> = Tail,
+					{done, Body, Rest};
+				<<>> ->
+					{ok, Body, Tail};
+				<< $\r >> ->
+					{ok, Body, Tail};
+				<< $- >> ->
+					{ok, Body, Tail};
+				_ ->
+					match_body(Stream, Boundary, BoundarySize, Pos + 2)
+			end
 	end.
 
 %% "--" + Boundary and the byte before it.
@@ -562,6 +578,32 @@ parse_body_tail_test() ->
 	{ok, <<>>, <<"--deadbeef\r">>} = parse_body(<<"--deadbeef\r">>, B),
 	{ok, <<>>, <<"--deadbeef-">>} = parse_body(<<"--deadbeef-">>, B),
 	{ok, <<>>} = parse_body(<<>>, B),
+	ok.
+
+parse_body_line_test() ->
+	B = <<"deadbeef">>,
+	%% The token is not a boundary line unless it ends with CRLF or "--".
+	{done, <<"hello\r\n--deadbeefMORE">>, <<"--deadbeef--">>}
+		= parse_body(<<"hello\r\n--deadbeefMORE\r\n--deadbeef--">>, B),
+	{done, <<"hello\r\n--deadbeefXXX\r\n--deadbeefYYY">>, <<"--deadbeef--">>}
+		= parse_body(<<"hello\r\n--deadbeefXXX\r\n--deadbeefYYY\r\n--deadbeef--">>, B),
+	{done, <<"hello\r\n--deadbeef \r\nnext">>, <<"--deadbeef--">>}
+		= parse_body(<<"hello\r\n--deadbeef \r\nnext\r\n--deadbeef--">>, B),
+	{ok, <<"hello">>, <<"\r\n--deadbeef">>}
+		= parse_body(<<"hello\r\n--deadbeef">>, B),
+	{ok, <<"hello">>, <<"\r\n--deadbeef-">>}
+		= parse_body(<<"hello\r\n--deadbeef-">>, B),
+	{ok, <<"hello">>, <<"\r\n--deadbeef\r">>}
+		= parse_body(<<"hello\r\n--deadbeef\r">>, B),
+	{done, <<"hello">>, <<"--deadbeef\r\n">>}
+		= parse_body(<<"hello\r\n--deadbeef\r\n">>, B),
+	{done, <<"hello">>, <<"--deadbeef--">>}
+		= parse_body(<<"hello\r\n--deadbeef--">>, B),
+	%% A rejected line stays in the body across the next read.
+	{ok, Head, Tail} = parse_body(<<"hello\r\n--deadbeefMORE">>, B),
+	{done, RestBody, <<"--deadbeef--">>}
+		= parse_body(<<Tail/binary, "\r\n--deadbeef--">>, B),
+	<<"hello\r\n--deadbeefMORE">> = <<Head/binary, RestBody/binary>>,
 	ok.
 
 parse_hd_name_test_() ->

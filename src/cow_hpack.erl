@@ -237,6 +237,64 @@ decode_reject_eos_test() ->
 	?assertError(_, decode(<<16#0085f2b24a84ff874951fffffffa7f:120>>)),
 	ok.
 
+%% Literal header field without indexing. The dynamic table
+%% must not change. (RFC7541 6.2.2)
+
+decode_lit_no_index_indexed_name_test() ->
+	%% Static index 4 is the :path name. The value is raw.
+	{Headers, State} = decode(<<4, 7, "/custom">>),
+	Headers = [{<<":path">>, <<"/custom">>}],
+	#state{dyn_table=[]} = State,
+	ok.
+
+decode_lit_no_index_indexed_name_huffman_test() ->
+	%% Huffman-encoded value "h2spec".
+	{Headers, State} = decode(<<4, 16#84, 16#9c, 16#48, 16#ac, 16#a4>>),
+	Headers = [{<<":path">>, <<"h2spec">>}],
+	#state{dyn_table=[]} = State,
+	ok.
+
+decode_lit_no_index_new_name_test() ->
+	{Headers, State} = decode(<<0, 6, "x-test", 6, "h2spec">>),
+	Headers = [{<<"x-test">>, <<"h2spec">>}],
+	#state{dyn_table=[]} = State,
+	ok.
+
+decode_lit_no_index_new_name_huffman_test() ->
+	{Headers, State} = decode(<<16#00, 16#85, 16#f2, 16#b2, 16#4a, 16#84, 16#ff,
+		16#84, 16#9c, 16#48, 16#ac, 16#a4>>),
+	Headers = [{<<"x-test">>, <<"h2spec">>}],
+	#state{dyn_table=[]} = State,
+	ok.
+
+%% Literal header field never indexed. The dynamic table
+%% must not change. (RFC7541 6.2.3)
+
+decode_lit_never_index_indexed_name_test() ->
+	{Headers, State} = decode(<<16#14, 7, "/custom">>),
+	Headers = [{<<":path">>, <<"/custom">>}],
+	#state{dyn_table=[]} = State,
+	ok.
+
+decode_lit_never_index_indexed_name_huffman_test() ->
+	{Headers, State} = decode(<<16#14, 16#84, 16#9c, 16#48, 16#ac, 16#a4>>),
+	Headers = [{<<":path">>, <<"h2spec">>}],
+	#state{dyn_table=[]} = State,
+	ok.
+
+decode_lit_never_index_new_name_test() ->
+	{Headers, State} = decode(<<16#10, 6, "x-test", 6, "h2spec">>),
+	Headers = [{<<"x-test">>, <<"h2spec">>}],
+	#state{dyn_table=[]} = State,
+	ok.
+
+decode_lit_never_index_new_name_huffman_test() ->
+	{Headers, State} = decode(<<16#10, 16#85, 16#f2, 16#b2, 16#4a, 16#84, 16#ff,
+		16#84, 16#9c, 16#48, 16#ac, 16#a4>>),
+	Headers = [{<<"x-test">>, <<"h2spec">>}],
+	#state{dyn_table=[]} = State,
+	ok.
+
 decode_reject_very_big_int_test() ->
 	VeryBigInt0 = binary:copy(<<16#ff>>, 32767),
 	VeryBigInt = <<VeryBigInt0/binary, 16#7f>>,

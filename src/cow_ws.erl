@@ -649,6 +649,10 @@ validate_payload(Payload, Rest, Utf8State, _, _, _, true) ->
 %% every time. This greatly speeds up decoding of Japanese
 %% and other non-ASCII text.
 %%
+%% From state 0 the remaining bytes are checked by the Unicode
+%% NIF. The class table still resumes an unfinished character
+%% and rejects a lead the NIF will not decide yet.
+%%
 %% Our UTF-8 decoder functions consist of looking up the
 %% character class of the current byte and then using a
 %% case clause to determine which state we are switching to.
@@ -685,10 +689,20 @@ validate_ascii(<<C, R/bits>>) when C < 128 ->
 validate_ascii(Text) ->
 	validate_s0(Text).
 
-%% Instead of switching back to ASCII we first have this
-%% function attempt to find a non-ASCII character to
-%% greatly speed up decoding of Japanese and other languages.
-validate_s0(<<C,R/bits>>) when C >= 128 ->
+%% State 0 is a character boundary. The NIF checks the rest.
+validate_s0(Text) ->
+	case unicode:characters_to_binary(Text, utf8, utf8) of
+		Bin when is_binary(Bin) ->
+			0;
+		{incomplete, _, Tail} ->
+			%% A bad lead is incomplete until more bytes arrive.
+			%% validate_tail/1 rejects it or returns the resume state.
+			validate_tail(Tail);
+		{error, _, _} ->
+			1
+	end.
+
+validate_tail(<<C,R/bits>>) when C >= 128 ->
 	Class = element(C - 127, utf8_class()),
 	case Class of
 		2 -> validate_s2(R);
@@ -700,7 +714,7 @@ validate_s0(<<C,R/bits>>) when C >= 128 ->
 		11 -> validate_s6(R);
 		_ -> 1
 	end;
-validate_s0(Text) ->
+validate_tail(Text) ->
 	validate_ascii(Text).
 
 validate_s2(<<C,R/bits>>) when C >= 128 ->

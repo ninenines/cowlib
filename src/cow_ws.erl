@@ -638,7 +638,7 @@ validate_payload(Payload, Rest, Utf8State, _, _, _, true) ->
 %%
 %% We handle ASCII characters specially because when ASCII
 %% characters are present we are highly likely to have mostly
-%% or only ASCII characters. We process them 4 at a time when
+%% or only ASCII characters. We process them 16 at a time when
 %% possible.
 %%
 %% When a non-ASCII character is encountered, we switch to
@@ -672,10 +672,18 @@ validate_text(Text, 6) -> validate_s6(Text);
 validate_text(Text, 7) -> validate_s7(Text);
 validate_text(Text, 8) -> validate_s8(Text).
 
-validate_ascii(<<>>) -> 0;
-validate_ascii(<<C1,C2,C3,C4,R/bits>>) when C1 < 128, C2 < 128, C3 < 128, C4 < 128 -> validate_ascii(R);
-validate_ascii(<<C1,R/bits>>) when C1 < 128 -> validate_ascii(R);
-validate_ascii(Text) -> validate_s0(Text).
+validate_ascii(<<>>) ->
+	0;
+validate_ascii(<<A:32, B:32, C:32, D:32, R/bits>>)
+		when A band 16#80808080 =:= 0, B band 16#80808080 =:= 0,
+			C band 16#80808080 =:= 0, D band 16#80808080 =:= 0 ->
+	validate_ascii(R);
+validate_ascii(<<C:32, R/bits>>) when C band 16#80808080 =:= 0 ->
+	validate_ascii(R);
+validate_ascii(<<C, R/bits>>) when C < 128 ->
+	validate_ascii(R);
+validate_ascii(Text) ->
+	validate_s0(Text).
 
 %% Instead of switching back to ASCII we first have this
 %% function attempt to find a non-ASCII character to

@@ -525,6 +525,28 @@ unmask(Data, MaskKey, UnmaskedLen) ->
 	MaskKey2 = (MaskKey bsl Left) + (MaskKey bsr Right),
 	mask(Data, MaskKey2, <<>>).
 
+mask(<< O1:32, O2:32, O3:32, O4:32, O5:32, O6:32, O7:32, O8:32,
+		O9:32, O10:32, O11:32, O12:32, O13:32, O14:32, O15:32, O16:32,
+		Rest/bits >>, MaskKey, Acc) ->
+	T1 = O1 bxor MaskKey,
+	T2 = O2 bxor MaskKey,
+	T3 = O3 bxor MaskKey,
+	T4 = O4 bxor MaskKey,
+	T5 = O5 bxor MaskKey,
+	T6 = O6 bxor MaskKey,
+	T7 = O7 bxor MaskKey,
+	T8 = O8 bxor MaskKey,
+	T9 = O9 bxor MaskKey,
+	T10 = O10 bxor MaskKey,
+	T11 = O11 bxor MaskKey,
+	T12 = O12 bxor MaskKey,
+	T13 = O13 bxor MaskKey,
+	T14 = O14 bxor MaskKey,
+	T15 = O15 bxor MaskKey,
+	T16 = O16 bxor MaskKey,
+	mask(Rest, MaskKey, << Acc/binary,
+		T1:32, T2:32, T3:32, T4:32, T5:32, T6:32, T7:32, T8:32,
+		T9:32, T10:32, T11:32, T12:32, T13:32, T14:32, T15:32, T16:32 >>);
 mask(<< O1:32, O2:32, O3:32, O4:32, Rest/bits >>, MaskKey, Acc) ->
 	T1 = O1 bxor MaskKey,
 	T2 = O2 bxor MaskKey,

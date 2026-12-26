@@ -74,6 +74,37 @@
 
 -compile({inline, [utf8_class/0]}).
 
+%% The NIF replaces mask/3 when COW_NIF=1. mask/3 delegates to a local
+%% mask_erl/3 outside -nifs so the fallback keeps private_append and
+%% match context reuse when priv/cowlib.so is absent.
+-ifdef(COW_NIF).
+-nifs([mask/3]).
+-on_load(load_nif/0).
+-compile(nowarn_nif_inline).
+
+load_nif() ->
+	SoName = case code:which(?MODULE) of
+		Beam when is_list(Beam) ->
+			filename:join([filename:dirname(filename:dirname(Beam)), "priv", "cowlib"]);
+		_ ->
+			filename:join("priv", "cowlib")
+	end,
+	case erlang:load_nif(SoName, 0) of
+		ok ->
+			ok;
+		{error, {load_failed, Reason}} ->
+			case filelib:is_regular(SoName ++ ".so")
+					orelse filelib:is_regular(SoName ++ ".dll") of
+				true ->
+					{error, {load_failed, Reason}};
+				false ->
+					ok
+			end;
+		Error ->
+			Error
+	end.
+-endif.
+
 %% @doc Generate a key for the Websocket handshake request.
 
 -spec key() -> binary().
@@ -525,7 +556,12 @@ unmask(Data, MaskKey, UnmaskedLen) ->
 	MaskKey2 = (MaskKey bsl Left) + (MaskKey bsr Right),
 	mask(Data, MaskKey2, <<>>).
 
-mask(<< O1:32, O2:32, O3:32, O4:32, O5:32, O6:32, O7:32, O8:32,
+mask(Data, MaskKey, <<>>) ->
+	mask_erl(Data, MaskKey, <<>>);
+mask(Data, MaskKey, Acc) ->
+	<< Acc/binary, (mask_erl(Data, MaskKey, <<>>))/binary >>.
+
+mask_erl(<< O1:32, O2:32, O3:32, O4:32, O5:32, O6:32, O7:32, O8:32,
 		O9:32, O10:32, O11:32, O12:32, O13:32, O14:32, O15:32, O16:32,
 		O17:32, O18:32, O19:32, O20:32, O21:32, O22:32, O23:32, O24:32,
 		O25:32, O26:32, O27:32, O28:32, O29:32, O30:32, O31:32, O32:32,
@@ -534,7 +570,7 @@ mask(<< O1:32, O2:32, O3:32, O4:32, O5:32, O6:32, O7:32, O8:32,
 		O49:32, O50:32, O51:32, O52:32, O53:32, O54:32, O55:32, O56:32,
 		O57:32, O58:32, O59:32, O60:32, O61:32, O62:32, O63:32, O64:32,
 		Rest/bits >>, MaskKey, Acc) ->
-	mask(Rest, MaskKey, << Acc/binary,
+	mask_erl(Rest, MaskKey, << Acc/binary,
 		(O1 bxor MaskKey):32, (O2 bxor MaskKey):32, (O3 bxor MaskKey):32,
 		(O4 bxor MaskKey):32, (O5 bxor MaskKey):32, (O6 bxor MaskKey):32,
 		(O7 bxor MaskKey):32, (O8 bxor MaskKey):32, (O9 bxor MaskKey):32,
@@ -558,7 +594,7 @@ mask(<< O1:32, O2:32, O3:32, O4:32, O5:32, O6:32, O7:32, O8:32,
 		(O61 bxor MaskKey):32, (O62 bxor MaskKey):32, (O63 bxor MaskKey):32,
 		(O64 bxor MaskKey):32
 		>>);
-mask(<< O1:32, O2:32, O3:32, O4:32, O5:32, O6:32, O7:32, O8:32,
+mask_erl(<< O1:32, O2:32, O3:32, O4:32, O5:32, O6:32, O7:32, O8:32,
 		O9:32, O10:32, O11:32, O12:32, O13:32, O14:32, O15:32, O16:32,
 		Rest/bits >>, MaskKey, Acc) ->
 	T1 = O1 bxor MaskKey,
@@ -577,31 +613,31 @@ mask(<< O1:32, O2:32, O3:32, O4:32, O5:32, O6:32, O7:32, O8:32,
 	T14 = O14 bxor MaskKey,
 	T15 = O15 bxor MaskKey,
 	T16 = O16 bxor MaskKey,
-	mask(Rest, MaskKey, << Acc/binary,
+	mask_erl(Rest, MaskKey, << Acc/binary,
 		T1:32, T2:32, T3:32, T4:32, T5:32, T6:32, T7:32, T8:32,
 		T9:32, T10:32, T11:32, T12:32, T13:32, T14:32, T15:32, T16:32 >>);
-mask(<< O1:32, O2:32, O3:32, O4:32, Rest/bits >>, MaskKey, Acc) ->
+mask_erl(<< O1:32, O2:32, O3:32, O4:32, Rest/bits >>, MaskKey, Acc) ->
 	T1 = O1 bxor MaskKey,
 	T2 = O2 bxor MaskKey,
 	T3 = O3 bxor MaskKey,
 	T4 = O4 bxor MaskKey,
-	mask(Rest, MaskKey, << Acc/binary, T1:32, T2:32, T3:32, T4:32 >>);
-mask(<< O:32, Rest/bits >>, MaskKey, Acc) ->
+	mask_erl(Rest, MaskKey, << Acc/binary, T1:32, T2:32, T3:32, T4:32 >>);
+mask_erl(<< O:32, Rest/bits >>, MaskKey, Acc) ->
 	T = O bxor MaskKey,
-	mask(Rest, MaskKey, << Acc/binary, T:32 >>);
-mask(<< O:24 >>, MaskKey, Acc) ->
+	mask_erl(Rest, MaskKey, << Acc/binary, T:32 >>);
+mask_erl(<< O:24 >>, MaskKey, Acc) ->
 	<< MaskKey2:24, _:8 >> = << MaskKey:32 >>,
 	T = O bxor MaskKey2,
 	<< Acc/binary, T:24 >>;
-mask(<< O:16 >>, MaskKey, Acc) ->
+mask_erl(<< O:16 >>, MaskKey, Acc) ->
 	<< MaskKey2:16, _:16 >> = << MaskKey:32 >>,
 	T = O bxor MaskKey2,
 	<< Acc/binary, T:16 >>;
-mask(<< O:8 >>, MaskKey, Acc) ->
+mask_erl(<< O:8 >>, MaskKey, Acc) ->
 	<< MaskKey2:8, _:24 >> = << MaskKey:32 >>,
 	T = O bxor MaskKey2,
 	<< Acc/binary, T:8 >>;
-mask(<<>>, _, Unmasked) ->
+mask_erl(<<>>, _, Unmasked) ->
 	Unmasked.
 
 inflate_frame(Data, Inflate, TakeOver, MaxInflateSize, FragState, true)
@@ -1040,6 +1076,72 @@ parse_payload_unmasks_across_mask_blocks_test() ->
 	_ = [unmask_suffix(Size, Offset)
 		|| Size <- Sizes, Offset <- Offsets, Offset =< Size],
 	ok.
+
+%% 262144 is one full timeslice (256 KiB); 2622 is the 1% threshold.
+mask_timeslice_boundaries_test() ->
+	%% Keys wider than 32 bits are what unmask/3 passes after rotating.
+	Keys = [0, 16#ffffffff, 16#01020304, 16#37fa213d, 16#f7fa213d,
+		16#0102030401, 16#ffffffff000000],
+	Sizes = [0, 1, 2, 3, 4, 5, 7, 15, 16, 17, 63, 64, 65,
+		255, 256, 257, 1024, 2621, 2622, 16384, 16385,
+		262143, 262144, 262145, 262160, 524288, 524289],
+	_ = [mask_matches(Size, Key) || Key <- Keys, Size <- Sizes],
+	ok.
+
+mask_matches(Size, Key) ->
+	Data = case Size =< 16385 of
+		true ->
+			list_to_binary([I rem 256 || I <- lists:seq(0, Size - 1)]);
+		false ->
+			binary:copy(<<16#ff>>, Size)
+	end,
+	<<A:8, B:8, C:8, D:8>> = <<Key:32>>,
+	Keys = <<A, B, C, D>>,
+	check_mask(Data, Key, <<>>, Keys),
+	case Size =< 64 of
+		true ->
+			check_mask(Data, Key, <<"xy">>, Keys);
+		false ->
+			ok
+	end,
+	%% The Erlang mask copies a non-empty accumulator on every chunk,
+	%% so this stays on the NIF, where that prepend is linear.
+	acc_across_slice(Size, Data, Key, Keys).
+
+-ifdef(COW_NIF).
+acc_across_slice(Size, Data, Key, Keys)
+		when Size =:= 262145; Size =:= 524288 ->
+	check_mask(Data, Key, <<"xy">>, Keys),
+	check_mask(Data, Key, <<1, 2, 3>>, Keys);
+acc_across_slice(_, _, _, _) ->
+	ok.
+-else.
+acc_across_slice(_, _, _, _) ->
+	ok.
+-endif.
+
+check_mask(Data, Key, Acc, Keys) ->
+	Got = mask(Data, Key, Acc),
+	AccSize = byte_size(Acc),
+	Size = byte_size(Data),
+	<<Acc:AccSize/binary, _/binary>> = Got,
+	Size = byte_size(Got) - AccSize,
+	Positions = case Size =< 16385 of
+		true ->
+			lists:seq(0, Size - 1);
+		false ->
+			[0, 1, 2, 3, Size - 1,
+				262142, 262143, 262144, 262145, 262159, 262160, 524287, 524288]
+	end,
+	_ = [check_mask_byte(Got, AccSize, Data, Keys, I)
+		|| I <- Positions, I >= 0, I < Size],
+	ok.
+
+check_mask_byte(Got, AccSize, Data, Keys, I) ->
+	<<KeyByte:8>> = binary:part(Keys, I rem 4, 1),
+	<<DataByte:8>> = binary:part(Data, I, 1),
+	<<GotByte:8>> = binary:part(Got, AccSize + I, 1),
+	GotByte = DataByte bxor KeyByte.
 
 unmask_suffix(Size, Offset) ->
 	Payload = list_to_binary([I rem 256 || I <- lists:seq(0, Size - 1)]),

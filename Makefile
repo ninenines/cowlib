@@ -9,6 +9,12 @@ PROJECT_VERSION = 2.24.0
 #ERLC_OPTS += +bin_opt_info
 DIALYZER_OPTS = -Werror_handling -Wunmatched_returns
 
+# Erlang.mk builds c_src/ when that directory exists. Keep it out of
+# the default build. This must be set before erlang.mk is included.
+ifneq ($(COW_NIF),1)
+C_SRC_DIR = $(CURDIR)/no-c_src
+endif
+
 # Dependencies.
 
 LOCAL_DEPS = crypto
@@ -47,6 +53,17 @@ endef
 # Standard targets.
 
 include erlang.mk
+
+# The beam calls load_nif only when this define is set.
+ifeq ($(COW_NIF),1)
+ERLC_OPTS += -DCOW_NIF
+TEST_ERLC_OPTS += -DCOW_NIF
+else
+clean::
+	$(gen_verbose) rm -f $(CURDIR)/priv/$(PROJECT).so $(CURDIR)/priv/$(PROJECT).dll $(CURDIR)/c_src/*.o
+distclean::
+	$(gen_verbose) rm -f $(CURDIR)/c_src/env.mk
+endif
 
 # Always rebuild from scratch in CI.
 

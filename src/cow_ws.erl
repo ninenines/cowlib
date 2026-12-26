@@ -74,6 +74,39 @@
 
 -compile({inline, [utf8_class/0]}).
 
+%% The NIF replaces mask/3 when COW_NIF=1. Without the define the
+%% Erlang clauses stay a normal local function, so the private_append
+%% rewrite still applies.
+-ifdef(COW_NIF).
+-nifs([mask/3]).
+-on_load(load_nif/0).
+-compile(nowarn_nif_inline).
+
+load_nif() ->
+	SoName = case code:which(?MODULE) of
+		Beam when is_list(Beam) ->
+			filename:join([filename:dirname(filename:dirname(Beam)), "priv", "cowlib"]);
+		_ ->
+			filename:join("priv", "cowlib")
+	end,
+	case erlang:load_nif(SoName, 0) of
+		ok ->
+			ok;
+		{error, {reload, _}} ->
+			ok;
+		{error, {load_failed, Reason}} ->
+			case filelib:is_regular(SoName ++ ".so")
+					orelse filelib:is_regular(SoName ++ ".dll") of
+				true ->
+					{error, {load_failed, Reason}};
+				false ->
+					ok
+			end;
+		Error ->
+			Error
+	end.
+-endif.
+
 %% @doc Generate a key for the Websocket handshake request.
 
 -spec key() -> binary().
@@ -1050,6 +1083,73 @@ parse_payload_unmasks_across_mask_blocks_test() ->
 	_ = [unmask_suffix(Size, Offset)
 		|| Size <- Sizes, Offset <- Offsets, Offset =< Size],
 	ok.
+
+%% 12000000 is one full timeslice (4000 reductions * 3000 bytes).
+mask_timeslice_boundaries_test() ->
+	%% Keys wider than 32 bits are what unmask/3 passes after rotating.
+	Keys = [0, 16#ffffffff, 16#01020304, 16#37fa213d, 16#f7fa213d,
+		16#0102030401, 16#ffffffff000000],
+	Sizes = [0, 1, 2, 3, 4, 5, 7, 15, 16, 17, 63, 64, 65,
+		255, 256, 257, 1024, 16384, 16385,
+		119999, 120000, 120001,
+		11999999, 12000000, 12000001, 12000016, 24000000],
+	_ = [mask_matches(Size, Key) || Key <- Keys, Size <- Sizes],
+	ok.
+
+mask_matches(Size, Key) ->
+	Data = case Size =< 16385 of
+		true ->
+			list_to_binary([I rem 256 || I <- lists:seq(0, Size - 1)]);
+		false ->
+			binary:copy(<<16#ff>>, Size)
+	end,
+	<<A:8, B:8, C:8, D:8>> = <<Key:32>>,
+	Keys = <<A, B, C, D>>,
+	check_mask(Data, Key, <<>>, Keys),
+	case Size =< 64 of
+		true ->
+			check_mask(Data, Key, <<"xy">>, Keys);
+		false ->
+			ok
+	end,
+	%% The Erlang mask copies a non-empty accumulator on every chunk,
+	%% so this stays on the NIF, where that prepend is linear.
+	acc_across_slice(Size, Data, Key, Keys).
+
+-ifdef(COW_NIF).
+acc_across_slice(Size, Data, Key, Keys)
+		when Size =:= 12000001; Size =:= 24000000 ->
+	check_mask(Data, Key, <<"xy">>, Keys),
+	check_mask(Data, Key, <<1, 2, 3>>, Keys);
+acc_across_slice(_, _, _, _) ->
+	ok.
+-else.
+acc_across_slice(_, _, _, _) ->
+	ok.
+-endif.
+
+check_mask(Data, Key, Acc, Keys) ->
+	Got = mask(Data, Key, Acc),
+	AccSize = byte_size(Acc),
+	Size = byte_size(Data),
+	<<Acc:AccSize/binary, _/binary>> = Got,
+	Size = byte_size(Got) - AccSize,
+	Positions = case Size =< 16385 of
+		true ->
+			lists:seq(0, Size - 1);
+		false ->
+			[0, 1, 2, 3, Size - 1,
+				11999998, 11999999, 12000000, 12000001, 12000015, 12000016]
+	end,
+	_ = [check_mask_byte(Got, AccSize, Data, Keys, I)
+		|| I <- Positions, I >= 0, I < Size],
+	ok.
+
+check_mask_byte(Got, AccSize, Data, Keys, I) ->
+	<<KeyByte:8>> = binary:part(Keys, I rem 4, 1),
+	<<DataByte:8>> = binary:part(Data, I, 1),
+	<<GotByte:8>> = binary:part(Got, AccSize + I, 1),
+	GotByte = DataByte bxor KeyByte.
 
 unmask_suffix(Size, Offset) ->
 	Payload = list_to_binary([I rem 256 || I <- lists:seq(0, Size - 1)]),

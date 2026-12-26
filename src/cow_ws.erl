@@ -527,6 +527,39 @@ unmask(Data, MaskKey, UnmaskedLen) ->
 
 mask(<< O1:32, O2:32, O3:32, O4:32, O5:32, O6:32, O7:32, O8:32,
 		O9:32, O10:32, O11:32, O12:32, O13:32, O14:32, O15:32, O16:32,
+		O17:32, O18:32, O19:32, O20:32, O21:32, O22:32, O23:32, O24:32,
+		O25:32, O26:32, O27:32, O28:32, O29:32, O30:32, O31:32, O32:32,
+		O33:32, O34:32, O35:32, O36:32, O37:32, O38:32, O39:32, O40:32,
+		O41:32, O42:32, O43:32, O44:32, O45:32, O46:32, O47:32, O48:32,
+		O49:32, O50:32, O51:32, O52:32, O53:32, O54:32, O55:32, O56:32,
+		O57:32, O58:32, O59:32, O60:32, O61:32, O62:32, O63:32, O64:32,
+		Rest/bits >>, MaskKey, Acc) ->
+	mask(Rest, MaskKey, << Acc/binary,
+		(O1 bxor MaskKey):32, (O2 bxor MaskKey):32, (O3 bxor MaskKey):32,
+		(O4 bxor MaskKey):32, (O5 bxor MaskKey):32, (O6 bxor MaskKey):32,
+		(O7 bxor MaskKey):32, (O8 bxor MaskKey):32, (O9 bxor MaskKey):32,
+		(O10 bxor MaskKey):32, (O11 bxor MaskKey):32, (O12 bxor MaskKey):32,
+		(O13 bxor MaskKey):32, (O14 bxor MaskKey):32, (O15 bxor MaskKey):32,
+		(O16 bxor MaskKey):32, (O17 bxor MaskKey):32, (O18 bxor MaskKey):32,
+		(O19 bxor MaskKey):32, (O20 bxor MaskKey):32, (O21 bxor MaskKey):32,
+		(O22 bxor MaskKey):32, (O23 bxor MaskKey):32, (O24 bxor MaskKey):32,
+		(O25 bxor MaskKey):32, (O26 bxor MaskKey):32, (O27 bxor MaskKey):32,
+		(O28 bxor MaskKey):32, (O29 bxor MaskKey):32, (O30 bxor MaskKey):32,
+		(O31 bxor MaskKey):32, (O32 bxor MaskKey):32, (O33 bxor MaskKey):32,
+		(O34 bxor MaskKey):32, (O35 bxor MaskKey):32, (O36 bxor MaskKey):32,
+		(O37 bxor MaskKey):32, (O38 bxor MaskKey):32, (O39 bxor MaskKey):32,
+		(O40 bxor MaskKey):32, (O41 bxor MaskKey):32, (O42 bxor MaskKey):32,
+		(O43 bxor MaskKey):32, (O44 bxor MaskKey):32, (O45 bxor MaskKey):32,
+		(O46 bxor MaskKey):32, (O47 bxor MaskKey):32, (O48 bxor MaskKey):32,
+		(O49 bxor MaskKey):32, (O50 bxor MaskKey):32, (O51 bxor MaskKey):32,
+		(O52 bxor MaskKey):32, (O53 bxor MaskKey):32, (O54 bxor MaskKey):32,
+		(O55 bxor MaskKey):32, (O56 bxor MaskKey):32, (O57 bxor MaskKey):32,
+		(O58 bxor MaskKey):32, (O59 bxor MaskKey):32, (O60 bxor MaskKey):32,
+		(O61 bxor MaskKey):32, (O62 bxor MaskKey):32, (O63 bxor MaskKey):32,
+		(O64 bxor MaskKey):32
+		>>);
+mask(<< O1:32, O2:32, O3:32, O4:32, O5:32, O6:32, O7:32, O8:32,
+		O9:32, O10:32, O11:32, O12:32, O13:32, O14:32, O15:32, O16:32,
 		Rest/bits >>, MaskKey, Acc) ->
 	T1 = O1 bxor MaskKey,
 	T2 = O2 bxor MaskKey,
@@ -1000,6 +1033,45 @@ parse_header_rejects_rsv1_continuation_test_() ->
 		fun() ->
 			error = parse_header(Frame, Ext, Frag)
 		end} || {Fin, Frame, Ext, Frag} <- Tests].
+
+parse_payload_unmasks_across_mask_blocks_test() ->
+	Sizes = [0, 1, 2, 3, 4, 63, 64, 65, 255, 256, 257, 511, 512, 513, 1024, 16384, 16385],
+	Offsets = [0, 1, 2, 3, 63, 64, 65, 255, 256, 257],
+	_ = [unmask_suffix(Size, Offset)
+		|| Size <- Sizes, Offset <- Offsets, Offset =< Size],
+	ok.
+
+unmask_suffix(Size, Offset) ->
+	Payload = list_to_binary([I rem 256 || I <- lists:seq(0, Size - 1)]),
+	Frame = iolist_to_binary(masked_frame({binary, Payload}, #{})),
+	{binary, _, Rsv, Size, Key, Masked} = parse_header(Frame, #{}, undefined),
+	<<_:Offset/binary, Suffix/binary>> = Masked,
+	Expect = binary:part(Payload, Offset, Size - Offset),
+	{ok, Expect, undefined, <<>>} = parse_payload(Suffix, Key, undefined, Offset,
+		binary, Size - Offset, undefined, #{}, Rsv).
+
+horse_mask_16kib() ->
+	horse:repeat(20000,
+		parse_payload(bench_payload(16384), 16#37fa213d, undefined, 0,
+			binary, 16384, undefined, #{}, <<0:3>>)
+	).
+
+horse_mask_64b() ->
+	horse:repeat(300000,
+		parse_payload(bench_payload(64), 16#37fa213d, undefined, 0,
+			binary, 64, undefined, #{}, <<0:3>>)
+	).
+
+%% Building the payload on every repeat hides the mask time.
+bench_payload(Size) ->
+	case get(Size) of
+		undefined ->
+			Bin = binary:copy(<<$x>>, Size),
+			put(Size, Bin),
+			Bin;
+		Bin ->
+			Bin
+	end.
 
 -endif.
 

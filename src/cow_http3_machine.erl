@@ -602,11 +602,11 @@ data_frame(Frame, IsFin, Stream0=#bidi_stream{remote_read_size=StreamRead}, Stat
 	State = stream_store(Stream, State0),
 	case is_body_size_valid(Stream) of
 		true ->
-			{ok, Frame, State}%;
-%% @todo Reject content-length mismatches with h3_message_error (is_body_size_valid/1).
-%		false ->
-%			stream_reset(StreamID, State, protocol_error,
-%				'The total size of DATA frames is different than the content-length. (RFC7540 8.1.2.6)')
+			{ok, Frame, State};
+		false ->
+			{error, {stream_error, h3_message_error,
+				'The content-length does not match the DATA frames. (RFC9114 4.1.2)'},
+				undefined, State}
 	end.
 
 %% It's always valid when no content-length header was specified.
@@ -709,18 +709,18 @@ headers_frame(Stream0, State0, IsFin, Type, DecData, Headers, PseudoHeaders, Len
 trailers_frame(Stream0, State0, DecData, Headers) ->
 	Stream = Stream0#bidi_stream{remote=fin},
 	State = stream_store(Stream, State0),
+	Instrs = case DecData of
+		<<>> -> undefined;
+		_ -> {decoder_instructions, DecData}
+	end,
 	case is_body_size_valid(Stream) of
 		true ->
-			{ok, {trailers, Headers},
-				case DecData of
-					<<>> -> undefined;
-					_ -> {decoder_instructions, DecData}
-				end,
-				State}%;
-%% @todo Reject content-length mismatches with h3_message_error (is_body_size_valid/1).
-%		false ->
-%			stream_reset(StreamID, State, protocol_error,
-%				'The total size of DATA frames is different than the content-length. (RFC7540 8.1.2.6)')
+			{ok, {trailers, Headers}, Instrs, State};
+		false ->
+			%% The field section was decoded, so the instructions still go out.
+			{error, {stream_error, h3_message_error,
+				'The content-length does not match the DATA frames. (RFC9114 4.1.2)'},
+				Instrs, State}
 	end.
 
 format_error(connect_invalid_pseudo_header) ->

@@ -379,7 +379,8 @@ discard_stream(StreamID, State=#http3_machine{streams=Streams0}) ->
 fin_local(StreamID, State=#http3_machine{streams=Streams0}) ->
 	{Stream, OtherStreams} = maps:take(StreamID, Streams0),
 	case Stream of
-		#bidi_stream{remote=nofin} ->
+		%% idle: the peer has not sent a response yet.
+		#bidi_stream{remote=Remote} when Remote =:= idle; Remote =:= nofin ->
 			{ok, stream_store(Stream#bidi_stream{local=fin}, State)};
 		#bidi_stream{remote=fin} ->
 			{closed, State#http3_machine{streams=OtherStreams}};

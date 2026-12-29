@@ -470,6 +470,9 @@ reset_stream_remote(StreamID, State=#http3_machine{streams=Streams0}) ->
 			{{connection_error, h3_closed_critical_stream,
 				'An encoder stream was closed. (RFC9204 4.2)'},
 				State#http3_machine{streams=OtherStreams}};
+		%% The type byte has not arrived. (RFC9114 6.2)
+		#unidi_stream{type=undefined} ->
+			{closed, State#http3_machine{streams=OtherStreams}};
 		#bidi_stream{local=nofin} ->
 			{ok, stream_store(Stream#bidi_stream{remote=fin}, State)};
 		#bidi_stream{local=fin} ->
@@ -508,6 +511,9 @@ stop_sending_remote(StreamID, State=#http3_machine{streams=Streams0}) ->
 			{{connection_error, h3_closed_critical_stream,
 				'An encoder stream was closed. (RFC9204 4.2)'},
 				State#http3_machine{streams=OtherStreams}};
+		%% The type byte has not arrived. (RFC9114 6.2)
+		#unidi_stream{type=undefined} ->
+			{closed, State#http3_machine{streams=OtherStreams}};
 		#bidi_stream{remote=nofin} ->
 			{ok, stream_store(Stream#bidi_stream{local=fin}, State)};
 		#bidi_stream{remote=fin} ->

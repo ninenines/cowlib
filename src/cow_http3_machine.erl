@@ -35,6 +35,7 @@
 -export([fin_local/2]).
 %% @todo -export([reset_stream_local/2]).
 -export([fin_remote/2]).
+-export([remote_fin/2]).
 -export([reset_stream_remote/2]).
 -export([stop_sending_remote/2]).
 
@@ -406,6 +407,44 @@ fin_remote(StreamID, State=#http3_machine{streams=Streams0}) ->
 			{ok, stream_store(Stream#wt_stream{local=fin}, State)};
 		#wt_stream{remote=fin} ->
 			{closed, State#http3_machine{streams=OtherStreams}}
+	end.
+
+%% The QUIC stream ended and no partial HTTP frame remains.
+%% RFC9114 4.1. Stream closure ends the message.
+%% undefined: the response already removed the stream.
+-spec remote_fin(cow_http3:stream_id(), http3_machine())
+	-> {ok, http3_machine()}
+	| {ignore, http3_machine()}
+	| {error, {stream_error, h3_request_incomplete | h3_message_error, atom()},
+		http3_machine()}.
+
+remote_fin(StreamID, State) ->
+	case stream_get(StreamID, State) of
+		undefined ->
+			{ignore, State};
+		Stream=#bidi_stream{remote=fin} ->
+			case is_body_size_valid(Stream) of
+				true ->
+					{ignore, State};
+				false ->
+					{error, {stream_error, h3_message_error,
+						'The content-length does not match the DATA frames. (RFC9114 4.1.2)'},
+						State}
+			end;
+		#bidi_stream{remote=idle} ->
+			{error, {stream_error, h3_request_incomplete,
+				'The stream terminated before a complete request. (RFC9114 4.1)'},
+				State};
+		Stream=#bidi_stream{remote=nofin} ->
+			Stream1 = Stream#bidi_stream{remote=fin},
+			case is_body_size_valid(Stream1) of
+				true ->
+					{ok, stream_store(Stream1, State)};
+				false ->
+					{error, {stream_error, h3_message_error,
+						'The content-length does not match the DATA frames. (RFC9114 4.1.2)'},
+						State}
+			end
 	end.
 
 -spec reset_stream_remote(cow_http3:stream_id(), State)

@@ -393,6 +393,8 @@ parse_ignore(Data, Len) ->
 	| {undefined, binary()}
 	| more.
 
+parse_unidi_stream_header(<<>>) ->
+	more;
 parse_unidi_stream_header(<<0, Rest/bits>>) ->
 	{ok, control, Rest};
 parse_unidi_stream_header(<<1, Rest/bits>>) ->

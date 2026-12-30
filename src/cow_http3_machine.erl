@@ -458,7 +458,6 @@ reset_stream_remote(StreamID, State=#http3_machine{streams=Streams0}) ->
 		#bidi_stream{local=fin} ->
 			{closed, State#http3_machine{streams=OtherStreams}};
 		#wt_session{} ->
-			%% We expect the user to call close_webtransport_session/2 separately.
 			{wt_session_closed, State#http3_machine{streams=OtherStreams}};
 		#wt_stream{local=nofin} ->
 			{ok, stream_store(Stream#wt_stream{remote=fin}, State)};
@@ -500,7 +499,6 @@ stop_sending_remote(StreamID, State=#http3_machine{streams=Streams0}) ->
 		#bidi_stream{remote=fin} ->
 			{closed, State#http3_machine{streams=OtherStreams}};
 		#wt_session{} ->
-			%% We expect the user to call close_webtransport_session/2 separately.
 			{wt_session_closed, State#http3_machine{streams=OtherStreams}};
 		#wt_stream{remote=nofin} ->
 			{ok, stream_store(Stream#wt_stream{local=fin}, State)};

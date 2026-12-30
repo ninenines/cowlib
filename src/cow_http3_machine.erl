@@ -34,7 +34,6 @@
 -export([discard_stream/2]).
 -export([fin_local/2]).
 %% @todo -export([reset_stream_local/2]).
--export([fin_remote/2]).
 -export([remote_fin/2]).
 -export([reset_stream_remote/2]).
 -export([stop_sending_remote/2]).
@@ -384,26 +383,6 @@ fin_local(StreamID, State=#http3_machine{streams=Streams0}) ->
 			{ok, stream_store(Stream#bidi_stream{local=fin}, State)};
 		#bidi_stream{remote=fin} ->
 			{closed, State#http3_machine{streams=OtherStreams}};
-		#wt_stream{remote=nofin} ->
-			{ok, stream_store(Stream#wt_stream{local=fin}, State)};
-		#wt_stream{remote=fin} ->
-			{closed, State#http3_machine{streams=OtherStreams}}
-	end.
-
--spec fin_remote(cow_http3:stream_id(), State)
-	-> {ok | closed | wt_session_closed, State}
-	when State::http3_machine().
-
-%% This function is to be used for streams that do not end up calling
-%% the functions unidi_data/4, frame/4 or ignored_frame/2. These can
-%% only be #wt_session{} or #wt_stream{} at this time.
-
-fin_remote(StreamID, State=#http3_machine{streams=Streams0}) ->
-	{Stream, OtherStreams} = maps:take(StreamID, Streams0),
-	case Stream of
-		#wt_session{} ->
-			%% We expect the user to call close_webtransport_session/2 separately.
-			{wt_session_closed, State#http3_machine{streams=OtherStreams}};
 		#wt_stream{remote=nofin} ->
 			{ok, stream_store(Stream#wt_stream{local=fin}, State)};
 		#wt_stream{remote=fin} ->

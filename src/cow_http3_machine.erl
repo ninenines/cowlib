@@ -515,7 +515,8 @@ stop_sending_remote(StreamID, State=#http3_machine{streams=Streams0}) ->
 		%% The type byte has not arrived. (RFC9114 6.2)
 		#unidi_stream{type=undefined} ->
 			{closed, State#http3_machine{streams=OtherStreams}};
-		#bidi_stream{remote=nofin} ->
+		%% idle: the request has not started. nofin: it has started.
+		#bidi_stream{remote=Remote} when Remote =:= idle; Remote =:= nofin ->
 			{ok, stream_store(Stream#bidi_stream{local=fin}, State)};
 		#bidi_stream{remote=fin} ->
 			{closed, State#http3_machine{streams=OtherStreams}};
@@ -1009,4 +1010,11 @@ reset_stream_remote_local_idle_test() ->
 	{ok, State2} = reset_stream_remote(0, State1),
 	{ok, fin} = get_bidi_stream_remote_state(0, State2),
 	{ok, idle} = get_bidi_stream_local_state(0, State2).
+
+stop_sending_remote_remote_idle_test() ->
+	{ok, _, State0} = init(server, #{}),
+	State1 = new_bidi_stream(0, <<"GET">>, State0),
+	{ok, State2} = stop_sending_remote(0, State1),
+	{ok, fin} = get_bidi_stream_local_state(0, State2),
+	{ok, idle} = get_bidi_stream_remote_state(0, State2).
 -endif.

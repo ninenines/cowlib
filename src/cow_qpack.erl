@@ -19,6 +19,7 @@
 -export([init/3]).
 
 -export([decode_field_section/3]).
+-export([decode_field_section/4]).
 -export([execute_encoder_instructions/2]).
 %% @todo Call from cow_http3_machine on stream cancel.
 -export([decoder_cancel_stream/1]).
@@ -125,6 +126,11 @@
 	| qpack_decoder_stream_error.
 -export_type([error/0]).
 
+-type decoder_opts() :: #{
+	max_headers => non_neg_integer()
+}.
+-export_type([decoder_opts/0]).
+
 -type encoder_opts() :: #{
 	huffman => boolean()
 }.
@@ -160,13 +166,25 @@ init(Role, MaxTableCapacity, MaxBlockedStreams) ->
 	| {connection_error, error(), atom()}
 	when State::state().
 
+decode_field_section(Data, StreamID, State) ->
+	decode_field_section(Data, StreamID, State, #{}).
+
+-spec decode_field_section(binary(), cow_http3:stream_id(), State, decoder_opts())
+	-> {ok, cow_http:headers(), binary(), State}
+	| {blocked, State}
+	| {connection_error, error(), atom()}
+	when State::state().
+
 decode_field_section(Data, StreamID, State=#state{max_blocked_streams=MaxBlockedStreams,
-		insert_count=InsertCount, blocked_streams=BlockedStreams}) ->
+		insert_count=InsertCount, blocked_streams=BlockedStreams}, Opts0) ->
+	Opts = #{
+		max_headers => maps:get(max_headers, Opts0, 100)
+	},
 	{EncInsertCount, Rest} = dec_big_int(Data, 0, 0),
 	ReqInsertCount = decode_req_insert_count(EncInsertCount, State),
 	if
 		ReqInsertCount =< InsertCount ->
-			decode_field_section(Rest, StreamID, State, ReqInsertCount);
+			decode_field_section(Rest, StreamID, State, ReqInsertCount, Opts);
 		%% The stream is blocked and we do not allow that;
 		%% or there are already too many blocked streams.
 		map_size(BlockedStreams) > MaxBlockedStreams ->
@@ -180,7 +198,7 @@ decode_field_section(Data, StreamID, State=#state{max_blocked_streams=MaxBlocked
 	end.
 
 decode_field_section(<<S:1,Rest0/bits>>, StreamID,
-		State0=#state{blocked_streams=BlockedStreams}, ReqInsertCount) ->
+		State0=#state{blocked_streams=BlockedStreams}, ReqInsertCount, Opts) ->
 	State1 = State0#state{
 		%% The stream may have been blocked. Unblock it.
 		blocked_streams=maps:remove(StreamID, BlockedStreams),
@@ -193,7 +211,7 @@ decode_field_section(<<S:1,Rest0/bits>>, StreamID,
 		0 -> ReqInsertCount + DeltaBase;
 		1 -> ReqInsertCount - DeltaBase - 1
 	end,
-	case decode(Rest, State1, Base, []) of
+	case decode(Rest, State1, Base, [], Opts) of
 		{ok, Headers, State} when ReqInsertCount =:= 0 ->
 			{ok, Headers, <<>>, State};
 		{ok, Headers, State} ->
@@ -231,24 +249,27 @@ decode_req_insert_count(EncInsertCount, #state{
 			end
 	end.
 
-decode(<<>>, State, _, Acc) ->
+decode(<<>>, State, _, Acc, _) ->
 	{ok, lists:reverse(Acc), State};
+decode(_, _, _, Acc, Opts)
+		when length(Acc) >= map_get(max_headers, Opts) ->
+	error(max_headers);
 %% Indexed field line.
-decode(<<2#1:1,T:1,Rest0/bits>>, State, Base, Acc) ->
+decode(<<2#1:1,T:1,Rest0/bits>>, State, Base, Acc, Opts) ->
 	{Index, Rest} = dec_int6(Rest0),
 	Entry = case T of
 		0 -> table_get_dyn_pre_base(Index, Base, State);
 		1 -> table_get_static(Index)
 	end,
-	decode(Rest, State, Base, [Entry|Acc]);
+	decode(Rest, State, Base, [Entry|Acc], Opts);
 %% Indexed field line with post-base index.
-decode(<<2#0001:4,Rest0/bits>>, State, Base, Acc) ->
+decode(<<2#0001:4,Rest0/bits>>, State, Base, Acc, Opts) ->
 	{Index, Rest} = dec_int4(Rest0),
 	Entry = table_get_dyn_post_base(Index, Base, State),
-	decode(Rest, State, Base, [Entry|Acc]);
+	decode(Rest, State, Base, [Entry|Acc], Opts);
 %% Literal field line with name reference.
 %% @todo Track N=1 (never indexed) so re-encoding stays literal.
-decode(<<2#01:2,_N:1,T:1,Rest0/bits>>, State, Base, Acc) ->
+decode(<<2#01:2,_N:1,T:1,Rest0/bits>>, State, Base, Acc, Opts) ->
 	{NameIndex, <<H:1,Rest1/bits>>} = dec_int4(Rest0),
 	Name = case T of
 		0 -> table_get_name_dyn_rel(NameIndex, State);
@@ -256,22 +277,22 @@ decode(<<2#01:2,_N:1,T:1,Rest0/bits>>, State, Base, Acc) ->
 	end,
 	{ValueLen, Rest2} = dec_int7(Rest1),
 	{Value, Rest} = maybe_dec_huffman(Rest2, ValueLen, H),
-	decode(Rest, State, Base, [{Name, Value}|Acc]);
+	decode(Rest, State, Base, [{Name, Value}|Acc], Opts);
 %% Literal field line with post-base name reference.
-decode(<<2#0000:4,_N:1,Rest0/bits>>, State, Base, Acc) ->
+decode(<<2#0000:4,_N:1,Rest0/bits>>, State, Base, Acc, Opts) ->
 	{NameIndex, <<H:1,Rest1/bits>>} = dec_int3(Rest0),
 	Name = table_get_name_dyn_post_base(NameIndex, Base, State),
 	{ValueLen, Rest2} = dec_int7(Rest1),
 	{Value, Rest} = maybe_dec_huffman(Rest2, ValueLen, H),
-	decode(Rest, State, Base, [{Name, Value}|Acc]);
+	decode(Rest, State, Base, [{Name, Value}|Acc], Opts);
 %% Literal field line with literal name.
-decode(<<2#001:3,_N:1,NameH:1,Rest0/bits>>, State, Base, Acc) ->
+decode(<<2#001:3,_N:1,NameH:1,Rest0/bits>>, State, Base, Acc, Opts) ->
 	{NameLen, Rest1} = dec_int3(Rest0),
 	<<NameStr:NameLen/binary,ValueH:1,Rest2/bits>> = Rest1,
 	{Name, <<>>} = maybe_dec_huffman(NameStr, NameLen, NameH),
 	{ValueLen, Rest3} = dec_int7(Rest2),
 	{Value, Rest} = maybe_dec_huffman(Rest3, ValueLen, ValueH),
-	decode(Rest, State, Base, [{Name, Value}|Acc]).
+	decode(Rest, State, Base, [{Name, Value}|Acc], Opts).
 
 -spec execute_encoder_instructions(binary(), State)
 	-> {ok, binary(), State}

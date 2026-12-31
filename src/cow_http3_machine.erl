@@ -57,7 +57,8 @@
 	max_decode_blocked_streams => 0..16#3fffffffffffffff,
 	max_decode_table_size => 0..16#3fffffffffffffff,
 	max_encode_blocked_streams => 0..16#3fffffffffffffff,
-	max_encode_table_size => 0..16#3fffffffffffffff
+	max_encode_table_size => 0..16#3fffffffffffffff,
+	max_headers => non_neg_integer()
 }.
 -export_type([opts/0]).
 
@@ -124,6 +125,9 @@
 	%% Whether the HTTP/3 endpoint is a client or a server.
 	mode :: client | server,
 
+	%% Protocol options.
+	opts = #{} :: opts(),
+
 	%% Current state of the supported unidi streams:
 	%% * the control stream must send SETTINGS as its first frame
 	%% * none of these streams can be closed once they are open
@@ -167,7 +171,7 @@
 init(Mode, Opts) ->
 	Settings = init_settings(Opts),
 	{ok, cow_http3:settings(Settings), #http3_machine{
-		mode=Mode, local_settings=Settings,
+		mode=Mode, opts=Opts, local_settings=Settings,
 		decode_state=init_decode_state(Opts),
 		encode_state=init_encode_state(Opts)
 	}}.
@@ -633,17 +637,22 @@ headers_frame(Frame, IsFin, StreamID, State=#http3_machine{mode=Mode}) ->
 	end.
 
 headers_decode({headers, EncodedFieldSection}, IsFin, Stream=#bidi_stream{id=StreamID},
-		State=#http3_machine{decode_state=DecodeState0}, Type) ->
-	try cow_qpack:decode_field_section(EncodedFieldSection, StreamID, DecodeState0) of
+		State=#http3_machine{opts=Opts, decode_state=DecodeState0}, Type) ->
+	try cow_qpack:decode_field_section(EncodedFieldSection, StreamID, DecodeState0, Opts) of
 		{ok, Headers, DecData, DecodeState} ->
 			headers_process(Stream,
 				State#http3_machine{decode_state=DecodeState}, IsFin, Type, DecData, Headers);
 		Error = {connection_error, _, _} ->
 			{error, Error, State}
-	catch _:_ ->
-		{error, {connection_error, qpack_decompression_failed,
-			'Exception while trying to decode QPACK-encoded header block. (RFC9204 2.2)'},
-			State}
+	catch
+		error:max_headers ->
+			{error, {connection_error, h3_excessive_load,
+				'The number of headers is larger than configuration allows. (RFC9110 5.4)'},
+				State};
+		_:_ ->
+			{error, {connection_error, qpack_decompression_failed,
+				'Exception while trying to decode QPACK-encoded header block. (RFC9204 2.2)'},
+				State}
 	end.
 
 headers_process(Stream=#bidi_stream{method=ReqMethod},

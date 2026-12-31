@@ -8,6 +8,10 @@ doc/man7
 doc/markdown
 ebin/*.beam
 ebin/test
+c_src/*.o
+c_src/env.mk
+priv/*.so
+priv/*.dll
 examples/*/ebin
 lock.mk
 logs

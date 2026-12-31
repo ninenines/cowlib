@@ -74,6 +74,37 @@
 
 -compile({inline, [utf8_class/0]}).
 
+%% The NIF replaces mask/3 when COW_NIF=1. mask/3 delegates to a local
+%% mask_erl/3 outside -nifs so the fallback keeps private_append and
+%% match context reuse when priv/cowlib.so is absent.
+-ifdef(COW_NIF).
+-nifs([mask/3]).
+-on_load(load_nif/0).
+-compile(nowarn_nif_inline).
+
+load_nif() ->
+	SoName = case code:which(?MODULE) of
+		Beam when is_list(Beam) ->
+			filename:join([filename:dirname(filename:dirname(Beam)), "priv", "cowlib"]);
+		_ ->
+			filename:join("priv", "cowlib")
+	end,
+	case erlang:load_nif(SoName, 0) of
+		ok ->
+			ok;
+		{error, {load_failed, Reason}} ->
+			case filelib:is_regular(SoName ++ ".so")
+					orelse filelib:is_regular(SoName ++ ".dll") of
+				true ->
+					{error, {load_failed, Reason}};
+				false ->
+					ok
+			end;
+		Error ->
+			Error
+	end.
+-endif.
+
 %% @doc Generate a key for the Websocket handshake request.
 
 -spec key() -> binary().
@@ -525,28 +556,88 @@ unmask(Data, MaskKey, UnmaskedLen) ->
 	MaskKey2 = (MaskKey bsl Left) + (MaskKey bsr Right),
 	mask(Data, MaskKey2, <<>>).
 
-mask(<< O1:32, O2:32, O3:32, O4:32, Rest/bits >>, MaskKey, Acc) ->
+mask(Data, MaskKey, <<>>) ->
+	mask_erl(Data, MaskKey, <<>>);
+mask(Data, MaskKey, Acc) ->
+	<< Acc/binary, (mask_erl(Data, MaskKey, <<>>))/binary >>.
+
+mask_erl(<< O1:32, O2:32, O3:32, O4:32, O5:32, O6:32, O7:32, O8:32,
+		O9:32, O10:32, O11:32, O12:32, O13:32, O14:32, O15:32, O16:32,
+		O17:32, O18:32, O19:32, O20:32, O21:32, O22:32, O23:32, O24:32,
+		O25:32, O26:32, O27:32, O28:32, O29:32, O30:32, O31:32, O32:32,
+		O33:32, O34:32, O35:32, O36:32, O37:32, O38:32, O39:32, O40:32,
+		O41:32, O42:32, O43:32, O44:32, O45:32, O46:32, O47:32, O48:32,
+		O49:32, O50:32, O51:32, O52:32, O53:32, O54:32, O55:32, O56:32,
+		O57:32, O58:32, O59:32, O60:32, O61:32, O62:32, O63:32, O64:32,
+		Rest/bits >>, MaskKey, Acc) ->
+	mask_erl(Rest, MaskKey, << Acc/binary,
+		(O1 bxor MaskKey):32, (O2 bxor MaskKey):32, (O3 bxor MaskKey):32,
+		(O4 bxor MaskKey):32, (O5 bxor MaskKey):32, (O6 bxor MaskKey):32,
+		(O7 bxor MaskKey):32, (O8 bxor MaskKey):32, (O9 bxor MaskKey):32,
+		(O10 bxor MaskKey):32, (O11 bxor MaskKey):32, (O12 bxor MaskKey):32,
+		(O13 bxor MaskKey):32, (O14 bxor MaskKey):32, (O15 bxor MaskKey):32,
+		(O16 bxor MaskKey):32, (O17 bxor MaskKey):32, (O18 bxor MaskKey):32,
+		(O19 bxor MaskKey):32, (O20 bxor MaskKey):32, (O21 bxor MaskKey):32,
+		(O22 bxor MaskKey):32, (O23 bxor MaskKey):32, (O24 bxor MaskKey):32,
+		(O25 bxor MaskKey):32, (O26 bxor MaskKey):32, (O27 bxor MaskKey):32,
+		(O28 bxor MaskKey):32, (O29 bxor MaskKey):32, (O30 bxor MaskKey):32,
+		(O31 bxor MaskKey):32, (O32 bxor MaskKey):32, (O33 bxor MaskKey):32,
+		(O34 bxor MaskKey):32, (O35 bxor MaskKey):32, (O36 bxor MaskKey):32,
+		(O37 bxor MaskKey):32, (O38 bxor MaskKey):32, (O39 bxor MaskKey):32,
+		(O40 bxor MaskKey):32, (O41 bxor MaskKey):32, (O42 bxor MaskKey):32,
+		(O43 bxor MaskKey):32, (O44 bxor MaskKey):32, (O45 bxor MaskKey):32,
+		(O46 bxor MaskKey):32, (O47 bxor MaskKey):32, (O48 bxor MaskKey):32,
+		(O49 bxor MaskKey):32, (O50 bxor MaskKey):32, (O51 bxor MaskKey):32,
+		(O52 bxor MaskKey):32, (O53 bxor MaskKey):32, (O54 bxor MaskKey):32,
+		(O55 bxor MaskKey):32, (O56 bxor MaskKey):32, (O57 bxor MaskKey):32,
+		(O58 bxor MaskKey):32, (O59 bxor MaskKey):32, (O60 bxor MaskKey):32,
+		(O61 bxor MaskKey):32, (O62 bxor MaskKey):32, (O63 bxor MaskKey):32,
+		(O64 bxor MaskKey):32
+		>>);
+mask_erl(<< O1:32, O2:32, O3:32, O4:32, O5:32, O6:32, O7:32, O8:32,
+		O9:32, O10:32, O11:32, O12:32, O13:32, O14:32, O15:32, O16:32,
+		Rest/bits >>, MaskKey, Acc) ->
 	T1 = O1 bxor MaskKey,
 	T2 = O2 bxor MaskKey,
 	T3 = O3 bxor MaskKey,
 	T4 = O4 bxor MaskKey,
-	mask(Rest, MaskKey, << Acc/binary, T1:32, T2:32, T3:32, T4:32 >>);
-mask(<< O:32, Rest/bits >>, MaskKey, Acc) ->
+	T5 = O5 bxor MaskKey,
+	T6 = O6 bxor MaskKey,
+	T7 = O7 bxor MaskKey,
+	T8 = O8 bxor MaskKey,
+	T9 = O9 bxor MaskKey,
+	T10 = O10 bxor MaskKey,
+	T11 = O11 bxor MaskKey,
+	T12 = O12 bxor MaskKey,
+	T13 = O13 bxor MaskKey,
+	T14 = O14 bxor MaskKey,
+	T15 = O15 bxor MaskKey,
+	T16 = O16 bxor MaskKey,
+	mask_erl(Rest, MaskKey, << Acc/binary,
+		T1:32, T2:32, T3:32, T4:32, T5:32, T6:32, T7:32, T8:32,
+		T9:32, T10:32, T11:32, T12:32, T13:32, T14:32, T15:32, T16:32 >>);
+mask_erl(<< O1:32, O2:32, O3:32, O4:32, Rest/bits >>, MaskKey, Acc) ->
+	T1 = O1 bxor MaskKey,
+	T2 = O2 bxor MaskKey,
+	T3 = O3 bxor MaskKey,
+	T4 = O4 bxor MaskKey,
+	mask_erl(Rest, MaskKey, << Acc/binary, T1:32, T2:32, T3:32, T4:32 >>);
+mask_erl(<< O:32, Rest/bits >>, MaskKey, Acc) ->
 	T = O bxor MaskKey,
-	mask(Rest, MaskKey, << Acc/binary, T:32 >>);
-mask(<< O:24 >>, MaskKey, Acc) ->
+	mask_erl(Rest, MaskKey, << Acc/binary, T:32 >>);
+mask_erl(<< O:24 >>, MaskKey, Acc) ->
 	<< MaskKey2:24, _:8 >> = << MaskKey:32 >>,
 	T = O bxor MaskKey2,
 	<< Acc/binary, T:24 >>;
-mask(<< O:16 >>, MaskKey, Acc) ->
+mask_erl(<< O:16 >>, MaskKey, Acc) ->
 	<< MaskKey2:16, _:16 >> = << MaskKey:32 >>,
 	T = O bxor MaskKey2,
 	<< Acc/binary, T:16 >>;
-mask(<< O:8 >>, MaskKey, Acc) ->
+mask_erl(<< O:8 >>, MaskKey, Acc) ->
 	<< MaskKey2:8, _:24 >> = << MaskKey:32 >>,
 	T = O bxor MaskKey2,
 	<< Acc/binary, T:8 >>;
-mask(<<>>, _, Unmasked) ->
+mask_erl(<<>>, _, Unmasked) ->
 	Unmasked.
 
 inflate_frame(Data, Inflate, TakeOver, MaxInflateSize, FragState, true)
@@ -615,16 +706,14 @@ validate_payload(Payload, Rest, Utf8State, _, _, _, true) ->
 %%
 %% We handle ASCII characters specially because when ASCII
 %% characters are present we are highly likely to have mostly
-%% or only ASCII characters. We process them 4 at a time when
+%% or only ASCII characters. We process them 16 at a time when
 %% possible.
 %%
 %% When a non-ASCII character is encountered, we switch to
-%% the UTF-8 decoder. When in the UTF-8 decoder we have to
-%% process characters one at a time. When we are in the UTF-8
-%% decoder we expect there to be additional UTF-8 characters
-%% so we check for them instead of reverting back to ASCII
-%% every time. This greatly speeds up decoding of Japanese
-%% and other non-ASCII text.
+%% the Unicode NIF from state 0 to validate the remaining
+%% bytes. The class table is used to resume an unfinished
+%% character across chunks and to reject invalid lead bytes
+%% that the NIF reports as incomplete.
 %%
 %% Our UTF-8 decoder functions consist of looking up the
 %% character class of the current byte and then using a
@@ -649,15 +738,33 @@ validate_text(Text, 6) -> validate_s6(Text);
 validate_text(Text, 7) -> validate_s7(Text);
 validate_text(Text, 8) -> validate_s8(Text).
 
-validate_ascii(<<>>) -> 0;
-validate_ascii(<<C1,C2,C3,C4,R/bits>>) when C1 < 128, C2 < 128, C3 < 128, C4 < 128 -> validate_ascii(R);
-validate_ascii(<<C1,R/bits>>) when C1 < 128 -> validate_ascii(R);
-validate_ascii(Text) -> validate_s0(Text).
+validate_ascii(<<>>) ->
+	0;
+validate_ascii(<<A:32, B:32, C:32, D:32, R/bits>>)
+		when A band 16#80808080 =:= 0, B band 16#80808080 =:= 0,
+			C band 16#80808080 =:= 0, D band 16#80808080 =:= 0 ->
+	validate_ascii(R);
+validate_ascii(<<C:32, R/bits>>) when C band 16#80808080 =:= 0 ->
+	validate_ascii(R);
+validate_ascii(<<C, R/bits>>) when C < 128 ->
+	validate_ascii(R);
+validate_ascii(Text) ->
+	validate_s0(Text).
 
-%% Instead of switching back to ASCII we first have this
-%% function attempt to find a non-ASCII character to
-%% greatly speed up decoding of Japanese and other languages.
-validate_s0(<<C,R/bits>>) when C >= 128 ->
+%% State 0 is a character boundary. The NIF checks the rest.
+validate_s0(Text) ->
+	case unicode:characters_to_binary(Text, utf8, utf8) of
+		Bin when is_binary(Bin) ->
+			0;
+		{incomplete, _, Tail} ->
+			%% A bad lead is incomplete until more bytes arrive.
+			%% validate_tail/1 rejects it or returns the resume state.
+			validate_tail(Tail);
+		{error, _, _} ->
+			1
+	end.
+
+validate_tail(<<C,R/bits>>) when C >= 128 ->
 	Class = element(C - 127, utf8_class()),
 	case Class of
 		2 -> validate_s2(R);
@@ -668,9 +775,7 @@ validate_s0(<<C,R/bits>>) when C >= 128 ->
 		10 -> validate_s4(R);
 		11 -> validate_s6(R);
 		_ -> 1
-	end;
-validate_s0(Text) ->
-	validate_ascii(Text).
+	end.
 
 validate_s2(<<C,R/bits>>) when C >= 128 ->
 	Class = element(C - 127, utf8_class()),
@@ -964,6 +1069,111 @@ parse_header_rejects_rsv1_continuation_test_() ->
 		fun() ->
 			error = parse_header(Frame, Ext, Frag)
 		end} || {Fin, Frame, Ext, Frag} <- Tests].
+
+parse_payload_unmasks_across_mask_blocks_test() ->
+	Sizes = [0, 1, 2, 3, 4, 63, 64, 65, 255, 256, 257, 511, 512, 513, 1024, 16384, 16385],
+	Offsets = [0, 1, 2, 3, 63, 64, 65, 255, 256, 257],
+	_ = [unmask_suffix(Size, Offset)
+		|| Size <- Sizes, Offset <- Offsets, Offset =< Size],
+	ok.
+
+%% 262144 is one full timeslice (256 KiB); 2622 is the 1% threshold.
+mask_timeslice_boundaries_test() ->
+	%% Keys wider than 32 bits are what unmask/3 passes after rotating.
+	Keys = [0, 16#ffffffff, 16#01020304, 16#37fa213d, 16#f7fa213d,
+		16#0102030401, 16#ffffffff000000],
+	Sizes = [0, 1, 2, 3, 4, 5, 7, 15, 16, 17, 63, 64, 65,
+		255, 256, 257, 1024, 2621, 2622, 16384, 16385,
+		262143, 262144, 262145, 262160, 524288, 524289],
+	_ = [mask_matches(Size, Key) || Key <- Keys, Size <- Sizes],
+	ok.
+
+mask_matches(Size, Key) ->
+	Data = case Size =< 16385 of
+		true ->
+			list_to_binary([I rem 256 || I <- lists:seq(0, Size - 1)]);
+		false ->
+			binary:copy(<<16#ff>>, Size)
+	end,
+	<<A:8, B:8, C:8, D:8>> = <<Key:32>>,
+	Keys = <<A, B, C, D>>,
+	check_mask(Data, Key, <<>>, Keys),
+	case Size =< 64 of
+		true ->
+			check_mask(Data, Key, <<"xy">>, Keys);
+		false ->
+			ok
+	end,
+	%% The Erlang mask copies a non-empty accumulator on every chunk,
+	%% so this stays on the NIF, where that prepend is linear.
+	acc_across_slice(Size, Data, Key, Keys).
+
+-ifdef(COW_NIF).
+acc_across_slice(Size, Data, Key, Keys)
+		when Size =:= 262145; Size =:= 524288 ->
+	check_mask(Data, Key, <<"xy">>, Keys),
+	check_mask(Data, Key, <<1, 2, 3>>, Keys);
+acc_across_slice(_, _, _, _) ->
+	ok.
+-else.
+acc_across_slice(_, _, _, _) ->
+	ok.
+-endif.
+
+check_mask(Data, Key, Acc, Keys) ->
+	Got = mask(Data, Key, Acc),
+	AccSize = byte_size(Acc),
+	Size = byte_size(Data),
+	<<Acc:AccSize/binary, _/binary>> = Got,
+	Size = byte_size(Got) - AccSize,
+	Positions = case Size =< 16385 of
+		true ->
+			lists:seq(0, Size - 1);
+		false ->
+			[0, 1, 2, 3, Size - 1,
+				262142, 262143, 262144, 262145, 262159, 262160, 524287, 524288]
+	end,
+	_ = [check_mask_byte(Got, AccSize, Data, Keys, I)
+		|| I <- Positions, I >= 0, I < Size],
+	ok.
+
+check_mask_byte(Got, AccSize, Data, Keys, I) ->
+	<<KeyByte:8>> = binary:part(Keys, I rem 4, 1),
+	<<DataByte:8>> = binary:part(Data, I, 1),
+	<<GotByte:8>> = binary:part(Got, AccSize + I, 1),
+	GotByte = DataByte bxor KeyByte.
+
+unmask_suffix(Size, Offset) ->
+	Payload = list_to_binary([I rem 256 || I <- lists:seq(0, Size - 1)]),
+	Frame = iolist_to_binary(masked_frame({binary, Payload}, #{})),
+	{binary, _, Rsv, Size, Key, Masked} = parse_header(Frame, #{}, undefined),
+	<<_:Offset/binary, Suffix/binary>> = Masked,
+	Expect = binary:part(Payload, Offset, Size - Offset),
+	{ok, Expect, undefined, <<>>} = parse_payload(Suffix, Key, undefined, Offset,
+		binary, Size - Offset, undefined, #{}, Rsv).
+
+horse_mask_16kib() ->
+	horse:repeat(20000,
+		parse_payload(bench_payload(16384), 16#37fa213d, undefined, 0,
+			binary, 16384, undefined, #{}, <<0:3>>)
+	).
+
+horse_mask_64b() ->
+	horse:repeat(300000,
+		parse_payload(bench_payload(64), 16#37fa213d, undefined, 0,
+			binary, 64, undefined, #{}, <<0:3>>)
+	).
+
+%% Building the payload on every repeat hides the mask time.
+bench_payload(Size) ->
+	case get(Size) of
+		undefined ->
+			Bin = binary:copy(<<$x>>, Size),
+			put(Size, Bin),
+			Bin;
+		Bin ->
+			Bin
+	end.
 
 -endif.
 
